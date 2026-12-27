@@ -24,6 +24,8 @@ data/processed/*
 !data/processed/.gitkeep
 data/index/*
 !data/index/.gitkeep
+data/qdrant/
+
 
 # Packaging output
 dist/

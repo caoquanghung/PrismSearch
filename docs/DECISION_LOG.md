@@ -4,7 +4,7 @@
 - **Target Hardware:** Apple M1 (8 GB Unified Memory, MPS acceleration)
 - **Submission Deadline:** 2026-12-31 23:59 (`24125010.zip`)
 
-This document records the architectural decisions, SOTA trade-off analyses, resource budgets, and phased implementation roadmap for `RetrievalService` and the full-stack application.
+This document records the architectural decisions, SOTA & open-source trade-off analyses, resource budgets, and phased implementation roadmap for `RetrievalService` and the full-stack application.
 
 ---
 
@@ -12,105 +12,87 @@ This document records the architectural decisions, SOTA trade-off analyses, reso
 
 ### ADR-001: Full-Stack Separation (FastAPI + React/Vite/TypeScript)
 - **Status:** Accepted (Implemented in Phase 1)
-- **Context:** The assignment requires an interactive interface for submitting queries (text, sketch, composed) and browsing results.
+- **Context:** The assignment requires an interactive interface for submitting multimodal queries and browsing results.
+- **Decision:** **FastAPI (Python 3.12) + React 19 (Vite 6 + TypeScript + Tailwind CSS v4)**.
+- **Rationale:** Smooth freehand drawing, live stroke triggers, slider fusion, responsive gallery browsing, and lightbox navigation require fine-grained client state without full-page reruns.
+
+---
+
+### ADR-002: Open-Source-First Embedded Retrieval Engine (`qdrant-client` Local Mode vs. Custom NumPy vs. Docker Servers)
+- **Status:** Accepted (Supersedes custom-only vector/BM25/MMR plumbing for Phase 2)
+- **Context:** The assignment explicitly states: *"You can use any open sources or APIs for retrieval core to run your system. Please state what you used."* However, two hard constraints apply: (1) Apple M1 8 GB RAM ceiling, and (2) graders run `24125010.zip` locally (requiring Docker/Java stacks like Marqo, Weaviate, Vespa, or vitrivr introduces 3.5–6 GB RAM overhead and grading friction).
 - **Options Considered:**
-  1. Python + Streamlit monolith (fast prototype, limited canvas pointer control and rerun state latency).
-  2. FastAPI (Python 3.12) + React 19 (Vite 6 + TypeScript + Tailwind CSS v4).
-- **Decision:** **FastAPI + React/TypeScript**.
-- **Rationale:** HTML5 `<canvas>` with pointer-capture, undo stack, live stroke-end triggers, responsive grid, and lightbox browsing require fine-grained client-side state without full-page reruns. Strict Pydantic v2 ↔ TypeScript contracts keep the API boundary clean.
+  1. Hand-rolling custom NumPy VectorStore + custom BM25 + custom RRF + custom MMR from scratch (more surface area for edge-case bugs).
+  2. **Embedded Qdrant (`qdrant-client` in Local Disk Mode: `QdrantClient(path="data/qdrant")`)** — zero Docker, pure `pip install qdrant-client`.
+  3. Embedded `LanceDB` + `tantivy` (strong FTS, less unified multi-vector + Recommend + MMR API than Qdrant's `query_points`).
+  4. Containerized `Marqo` / `Weaviate` / `Vespa` (rejected due to 4+ GB Docker RAM overhead).
+- **Decision:** Adopt **Embedded Qdrant (`qdrant-client` Local Mode)** as the primary storage, filtering, hybrid fusion, recommendation, and MMR diversification core.
+- **Rationale:** A single `prism_images` collection natively supports:
+  - **Named Multi-Vectors:** `"photo"` (dense RGB), `"edge"` (dense structural contour), and `"bm25"` (`SparseVectorParams(modifier=Modifier.IDF)`).
+  - **Universal `query_points` API:** Native `Filter` pre-filtering, `Prefetch` + `FusionQuery(Fusion.DBSF | Fusion.RRF)`, `RecommendQuery` (positive/negative IDs), and `NearestQuery(..., mmr=models.Mmr(...))` in `< 40 MB` RAM with zero external daemons.
 
 ---
 
-### ADR-002: Vision-Language Backbone Selection (`ViT-B-16-SigLIP` vs. `ViT-B-32` vs. Dual-Backbone + Cross-Encoder)
+### ADR-003: Vision-Language Backbone (`ViT-B-16-SigLIP` via `open_clip_torch`)
 - **Status:** Accepted (Target for Phase 2–3)
-- **Context:** SOTA interactive retrieval systems (VBS 2024–2025: *ViFi*, *Vortex*) combine OpenCLIP, SigLIP, and Cross-Encoders (e.g., BLIP-2 ITM). However, Apple M1 8 GB RAM imposes a strict memory ceiling (~700 MB budget for backend).
-- **Trade-off Analysis:**
-  - `OpenCLIP ViT-B-32` (`laion2b_s34b_b79k`): ~340 MB, ~15 ms encode on MPS, broad recall, but coarse `32x32` patches lose fine sketch/object detail.
-  - `SigLIP ViT-B-16-SigLIP` (`webli`, 768-D via `open_clip`): ~480 MB, `16x16` patches (4× finer spatial resolution for sketches & small objects), Sigmoid pairwise loss yields better zero-shot Recall@K.
-  - Dual-Backbone + Cross-Encoder Reranker: Highest top-10 accuracy on large GPU servers, but requires 3.5–6 GB RAM (causes severe macOS swap) and adds 300–800 ms latency per query.
-- **Decision:** Use **`ViT-B-16-SigLIP` (`webli`)** as the primary single resident model on Apple `mps`, keeping `ViT-B-32` configurable via `.env` (`PRISM_MODEL_NAME`) for ablation benchmarks. Drop heavy Cross-Encoder reranking.
+- **Decision:** Use **`open_clip_torch` with `ViT-B-16-SigLIP` (`webli`, 768-D)** on Apple `mps` as the primary single resident model (~480 MB RAM), keeping `ViT-B-32` (and optional `miccunifi/SEARLE` `torch.hub` textual-inversion adapter) configurable via `.env` for ablation benchmarks. Drop heavy Cross-Encoder rerankers to stay safely under the 8 GB RAM budget.
 
 ---
 
-### ADR-003: Zero-Shot Composed Image Retrieval (Centered Geodesic SLERP vs. LERP vs. VLM Rewriting)
+### ADR-004: Zero-Shot Composed Image Retrieval (Centered Geodesic SLERP + Optional `SEARLE`)
 - **Status:** Accepted (Scheduled for Phase 2)
-- **Context:** Pretrained VLM embeddings exhibit a **modality gap** (image and text vectors occupy separated cones on the unit hypersphere $\mathbb{S}^{D-1}$).
-- **Trade-off Analysis:**
-  - Naive LERP ($\operatorname{norm}(\alpha \hat{\mathbf{v}}_{\text{vis}} + (1-\alpha)\hat{\mathbf{v}}_{\text{txt}})$): Cuts chords through the hypersphere; image cone dominates until $\alpha < 0.25$.
-  - **Modality-Gap Centered SLERP** (ECCV 2024): Centers text/image cone offset using $\bar{\boldsymbol{\mu}}_{\text{img}}$ persisted at index time, then performs geodesic spherical linear interpolation:
-    $$\operatorname{SLERP}(\hat{\mathbf{v}}_{\text{vis}}, \hat{\mathbf{v}}_{\text{txt}}'; \alpha) = \frac{\sin(\alpha \Omega)}{\sin \Omega}\hat{\mathbf{v}}_{\text{vis}} + \frac{\sin((1 - \alpha)\Omega)}{\sin \Omega}\hat{\mathbf{v}}_{\text{txt}}'$$
-    Zero extra RAM, `< 0.05 ms` compute, smooth linear $\alpha$-slider response.
-  - Textual Inversion / VLM Query Rewriting (*Pic2Word*, *TaCIR*): Strong on complex spatial rewrites, but adds 1–3s latency or closed-API dependency.
-- **Decision:** Adopt **Centered Geodesic SLERP** as default CIR composer, retaining LERP behind a flag for ablation comparison in the final report.
+- **Context:** Image and text vectors occupy offset cones on $\mathbb{S}^{D-1}$ (*modality gap*).
+- **Decision:** Default to **Modality-Gap Centered Geodesic SLERP** (ECCV 2024) in `MultimodalQueryComposer` (`0 MB` extra RAM, `< 0.05 ms`, works on `SigLIP`), with LERP and optional `SEARLE` (`torch.hub`, ~15 MB MLP on `ViT-B/32`) available for comparison:
+  $$\operatorname{SLERP}(\hat{\mathbf{v}}_{\text{vis}}, \hat{\mathbf{v}}_{\text{txt}}'; \alpha) = \frac{\sin(\alpha \Omega)}{\sin \Omega}\hat{\mathbf{v}}_{\text{vis}} + \frac{\sin((1 - \alpha)\Omega)}{\sin \Omega}\hat{\mathbf{v}}_{\text{txt}}'$$
 
 ---
 
-### ADR-004: Linguistic Negation Handling (Orthogonal Vector Rejection vs. Raw Subtraction)
+### ADR-005: Linguistic Negation Handling (Orthogonal Vector Rejection + Auto Negation Parser)
 - **Status:** Accepted (Scheduled for Phase 2)
-- **Context:** Standard contrastive VLMs ignore linguistic negation (*"beach without people"* returns crowded beaches — NegBench / COCO-Confusion 2024–2025).
-- **Trade-off Analysis:**
-  - Raw subtraction ($\mathbf{q} - \beta \hat{\mathbf{v}}_{\text{neg}}$): Subtracts blindly even when $\mathbf{q} \perp \hat{\mathbf{v}}_{\text{neg}}$, risking semantic drift.
-  - **Orthogonal Vector Rejection (Gram-Schmidt) + Auto Negation Parser**:
-    $$\mathbf{q}_{\perp} = \operatorname{norm}\!\Big(\hat{\mathbf{q}} - \gamma \max\!\big(0, \hat{\mathbf{q}} \cdot \hat{\mathbf{v}}_{\text{neg}}\big)\hat{\mathbf{v}}_{\text{neg}} - \beta_{\text{rep}}\hat{\mathbf{v}}_{\text{neg}}\Big)$$
-    Neutralizes projection onto the forbidden concept while preserving affirmative semantics; works with any backbone (including SigLIP).
-  - Fine-tuned NegCLIP/ConCLIP: Tied to older `ViT-B-32` weights.
-- **Decision:** Implement **Orthogonal Vector Rejection** paired with a lightweight query parser extracting `"without X"`, `"no X"`, and `"-keyword"` from the main search box as well as the dedicated Exclude Concept field.
+- **Context:** Contrastive VLMs fail on prompts like *"beach without people"* (NegBench 2024–2025).
+- **Decision:** Parse `"without X"`, `"no X"`, and `"-keyword"` automatically (alongside the explicit Exclude Concept input) and apply **Gram-Schmidt Orthogonal Vector Rejection** prior to querying Qdrant:
+  $$\mathbf{q}_{\perp} = \operatorname{norm}\!\Big(\hat{\mathbf{q}} - \gamma \max\!\big(0, \hat{\mathbf{q}} \cdot \hat{\mathbf{v}}_{\text{neg}}\big)\hat{\mathbf{v}}_{\text{neg}} - \beta_{\text{rep}}\hat{\mathbf{v}}_{\text{neg}}\Big)$$
 
 ---
 
-### ADR-005: Zero-Shot Sketch-Based Image Retrieval (Dual Photo/Edge Index + Preprocessing)
-- **Status:** Accepted (Part 1 in Phase 1, Part 2 in Phase 2)
-- **Context:** Raw HTML5 canvas sketches are sparse binary strokes on white backgrounds (~97% white pixels), causing ViT models to retrieve minimalist white images instead of matching object geometry.
-- **Trade-off Analysis:**
-  - Direct raw canvas encoding: Fails due to thin `2–4px` stroke loss after `224x224` resize and white-background dominance.
-  - **BBox Auto-Crop + Adaptive Stroke Dilation + Dual Photo/Edge-Contour Index + Domain-Shift Vector**: Uses the *same* resident SigLIP model offline to index structural edge maps (`edge_embeddings.npy`, ~3–6 MB) alongside RGB photos (`embeddings.npy`), adding `0 MB` extra model RAM.
-  - Dedicated trained SBIR network (*StyleMeUp*, *Swin-SBIR*): Closed-set categories, +300 MB RAM, incompatible with unified Text+Sketch CIR space.
-- **Decision:** Use **BBox Auto-Crop + Adaptive Stroke Dilation + Dual Photo/Edge-Contour Index** sharing the single SigLIP backbone.
-
----
-
-### ADR-006: Hybrid Retrieval (Dense + BM25F via SRRF) & Interactive Diversification (Rocchio + MMR)
-- **Status:** Accepted (Scheduled for Phase 2)
-- **Context:** Dense VLMs miss exact proper nouns/tags; raw cosine scores differ across modalities (text–image `0.15–0.32` vs. image–image `0.60–0.92`); pure Top-K causes near-duplicate clutter during browsing.
+### ADR-006: Zero-Shot Sketch-Based Image Retrieval (`opencv-python-headless` + `perfect-freehand` + Dual `photo`/`edge` Vectors)
+- **Status:** Accepted (Scheduled for Phase 2 & Phase 4)
 - **Decision:**
-  1. Combine Dense cosine with an **In-Memory BM25F** index over `title`, `caption`, `category`, `tags` using **Score-Reflected RRF (SRRF)** when text is active, plus query-adaptive score calibration.
-  2. Upgrade Relevance Feedback with **Rocchio + MaxSim multi-positive affinity** and a toggleable **Top-100 Greedy MMR** diversity reranker (`< 0.8 ms` in NumPy).
+  1. **Frontend:** Use **`perfect-freehand`** (~4 KB) for smooth tapered ink drawing on `SketchPad`.
+  2. **Backend Preprocessing:** Use **`opencv-python-headless`** for ink bounding-box crop, adaptive morphological stroke dilation (preserving thin lines across `16x16` ViT patches), and Canny structural edge-contour extraction during offline indexing.
+  3. **Retrieval:** Store offline edge embeddings in Qdrant's `"edge"` named vector using the *same* SigLIP encoder (`0 MB` extra model RAM) and fuse `"photo"` + `"edge"` prefetches via `Fusion.DBSF` on sketch queries.
 
 ---
 
-### ADR-007: Index Structure & 8 GB M1 Serving Optimization
-- **Status:** Accepted (Partially Implemented, Caching/Warmup in Phase 2)
-- **Context:** Choosing between Exact Scan and ANN (HNSW/IVF-PQ) plus keeping UI responsive on 8 GB M1.
+### ADR-007: Low-RAM Serving Performance (LRU Cache + Background MPS Warmup + Threadpool Offload)
+- **Status:** Accepted (Scheduled for Phase 2)
 - **Decision:**
-  1. **Exact BLAS Matrix Scan (`float32`) + Bitmask Pre-Filtering:** At `1,000 – 10,000` images, exact matrix multiply takes `< 0.4 ms` on Apple M1 AMX with 100% recall and zero HNSW graph-fragmentation under narrow facet filters. (Document scale-out threshold $N > 100\text{k} \rightarrow$ Filterable HNSW / Qdrant in report).
-  2. **LRU Embedding Cache (SHA-256 keyed, `maxsize=256`):** Slider adjustments, facet toggles, and MMR switches run in `~1.5 ms` with `0 ms` model re-inference.
-  3. **Background Lifespan Warmup + `asyncio.to_thread` + MPS Inference Lock:** Prevents cold-start stutter and protects Metal command buffers from concurrent request contention.
+  1. **SHA-256 Keyed LRU Embedding Cache (`maxsize=256`):** Dragging the CIR $\alpha$ slider, toggling Qdrant `Mmr` diversity, or switching facet filters skips VLM re-inference (`0 ms` GPU, `~2–4 ms` total round-trip).
+  2. **Background Lifespan Warmup + `asyncio.to_thread` + MPS Lock:** Ensures instant FastAPI startup, non-blocking `/media/*` serving, and thread-safe Apple Metal execution.
 
 ---
 
 ## 2. Resource Budget (Apple M1 8 GB Unified Memory)
 
-| Component | Chosen Technique | Est. RAM (2,000 images) | Query Latency |
+| Component | Open-Source / Technique | Est. RAM (2,000 images) | Query Latency |
 | :--- | :--- | :---: | :---: |
-| VLM Backbone | `ViT-B-16-SigLIP` (`webli`) on `mps` | ~480 MB | `15 – 24 ms` (miss) |
-| LRU Embedding Cache | SHA-256 LRU (`256` entries) | `< 2 MB` | **`< 0.05 ms` (hit)** |
-| CIR & Negation | Centered Geodesic SLERP + Orthogonal Rejection | `0 MB` | `< 0.1 ms` |
-| ZS-SBIR Pipeline | Crop + Dilation + Dual Photo/Edge Index | ~12 MB | `< 0.4 ms` |
-| Hybrid Lexical | In-Memory BM25F + SRRF + Calibration | `< 3 MB` | `< 0.6 ms` |
-| Feedback & Browsing | Rocchio/MaxSim + Top-100 Greedy MMR | `0 MB` | `< 0.8 ms` |
-| **Total Backend** | FastAPI + MPS + Full Index | **`~560 – 650 MB`** | **`~20 ms` / `~1.5 ms` cached** |
+| VLM Backbone | `open_clip_torch` (`ViT-B-16-SigLIP` on `mps`) | ~480 MB | `15 – 24 ms` (miss) |
+| Embedded Vector & Hybrid DB | `qdrant-client` Local (`photo` + `edge` + `bm25` IDF) | ~35 MB | `1.5 – 3.5 ms` |
+| Sketch & Edge Processing | `opencv-python-headless` + `perfect-freehand` | `< 10 MB` | `< 1.0 ms` |
+| Query Math & LRU Cache | Centered SLERP + Orthogonal Rejection + 256-LRU | `< 2 MB` | `< 0.1 ms` (hit) |
+| **Total Backend Process** | FastAPI + SigLIP MPS + Embedded Qdrant | **`~580 – 660 MB`** | **`~22 ms` / `~3 ms` cached** |
 
 ---
 
 ## 3. Phased Implementation Roadmap (Target: 2026-12-31)
 
-- **Phase 1 — Foundation & Test Harness (Done — 2026-12-26):**
-  - Monorepo scaffold (`backend/`, `frontend/`, `scripts/`, `docs/`), typed Pydantic/TS contracts, `PersistentVectorStore`, `MultimodalQueryComposer`, `SketchPad`, `7/7` pytest + `tsc` + `vite build`.
-- **Phase 2 — SOTA `RetrievalService` Core Upgrade (2026-12-27):**
-  - Implement Centered SLERP, Orthogonal Vector Rejection + Negation Parser, Dual Photo/Edge-Contour SBIR indexing, In-Memory BM25F + SRRF, Rocchio/MaxSim + MMR, and LRU Cache + Background MPS Warmup + Threadpool Offload.
-- **Phase 3 — Real Multi-Topic Dataset, SigLIP MPS Indexing & Quantitative Eval (2026-12-28):**
-  - Install `torch` + `open-clip-torch` (`make setup-ml`), curate `600 – 1,200` real images across 8–10 sketch-friendly categories, build dual indexes on MPS, and run `scripts/evaluate_retrieval.py` for ablation metrics (`Recall@K`, `mAP@10`, latency).
-- **Phase 4 — Interactive UI/UX & Browsing Polish (2026-12-29):**
-  - Add MMR diversity toggle, 1-click query presets, `"Load More"` pagination, full-page drag-and-drop image search, Lightbox keyboard navigation (`← / → / Esc`), and diagnostics score breakdown.
+- **Phase 1 — Foundation, Typed Contracts & GitHub Setup (Done — 2026-12-26/27):**
+  - Monorepo scaffold, FastAPI + React/TS contracts, unit/API test harness, GitHub repository (`caoquanghung/PrismSearch`).
+- **Phase 2 — Open-Source SOTA `RetrievalService` Integration (2026-12-27):**
+  - Integrate `qdrant-client` (Local Mode multi-vector `photo` + `edge` + sparse `Modifier.IDF` BM25, `Fusion.DBSF`/`RRF`, `RecommendQuery`, `Mmr`) and `opencv-python-headless`; upgrade `composer.py` with Centered SLERP + Orthogonal Rejection + Negation Parser; add LRU Embedding Cache + Background MPS Warmup.
+- **Phase 3 — Real Multi-Topic Dataset, SigLIP MPS Indexing & Quantitative Benchmark (2026-12-28):**
+  - Install `torch` + `open-clip-torch` (`make setup-ml`), collect `600 – 1,200` real images across 8–10 sketch-friendly categories, populate `data/qdrant/`, and run `scripts/evaluate_retrieval.py` (`Recall@K`, `mAP@10`, latency ablations).
+- **Phase 4 — Interactive UI Polish with `perfect-freehand` & Browsing Controls (2026-12-29):**
+  - Upgrade `SketchPad.tsx` with `perfect-freehand`, add MMR Diversity control, 1-click query presets, `"Load More"` pagination, global drag-and-drop image query, and Lightbox keyboard navigation.
 - **Phase 5 — Report, Video Demo & Final Submission Package (2026-12-30 – 2026-12-31):**
-  - Complete short report/slides (including Retrieval Core & AI Tools disclosure), record 2–3 min MP4 demo following `docs/DEMO_SCRIPT.md`, and verify clean extraction/execution of `dist/24125010.zip`.
+  - Finalize short report/slides (declaring Embedded Qdrant + OpenCLIP SigLIP + OpenCV Retrieval Core and AI Tools Disclosure), record 2–3 min MP4 demo, and verify clean `dist/24125010.zip`.
