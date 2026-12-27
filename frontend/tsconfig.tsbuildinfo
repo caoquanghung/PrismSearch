@@ -1,0 +1,1 @@
+{"root":["./src/app.tsx","./src/main.tsx","./src/components/layout/topbar.tsx","./src/components/query/querysidebar.tsx","./src/components/query/sketchpad.tsx","./src/components/results/imagedetailmodal.tsx","./src/components/results/resultsgrid.tsx","./src/hooks/usesearchworkspace.ts","./src/services/apiclient.ts","./src/types/api.ts"],"version":"5.7.3"}
