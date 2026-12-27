@@ -4,18 +4,23 @@ import {
   Pencil,
   RotateCcw,
   Search,
+  Settings2,
   Sliders,
+  Sparkles,
   Type,
   X,
 } from "lucide-react";
+import { useState } from "react";
+import type { ActiveTab } from "../../hooks/useSearchWorkspace";
 import type {
   AspectBucket,
   CatalogStats,
   ColorFamily,
+  FusionMethod,
+  HybridFusionMode,
   ImageRecord,
   SearchRequest,
 } from "../../types/api";
-import type { ActiveTab } from "../../hooks/useSearchWorkspace";
 import { SketchPad } from "./SketchPad";
 
 const COLOR_SWATCHES: { name: ColorFamily; hex: string }[] = [
@@ -28,6 +33,13 @@ const COLOR_SWATCHES: { name: ColorFamily; hex: string }[] = [
   { name: "purple", hex: "#a855f7" },
   { name: "pink", hex: "#ec4899" },
   { name: "neutral", hex: "#94a3b8" },
+];
+
+const DEMO_PRESETS = [
+  { label: "Sunset peak", text: "golden sunset mountain peak", negativeText: "" },
+  { label: "Forest -snow", text: "green pine forest without snow", negativeText: "" },
+  { label: "Night neon", text: "city street neon lights at night", negativeText: "" },
+  { label: "Latte art", text: "coffee cup on wooden table", negativeText: "" },
 ];
 
 interface QuerySidebarProps {
@@ -46,6 +58,16 @@ interface QuerySidebarProps {
   setCatalogAnchor: (v: ImageRecord | null) => void;
   visualWeight: number;
   setVisualWeight: (v: number) => void;
+  fusionMethod: FusionMethod;
+  setFusionMethod: (v: FusionMethod) => void;
+  hybridFusion: HybridFusionMode;
+  setHybridFusion: (v: HybridFusionMode) => void;
+  useEdgeBranch: boolean;
+  setUseEdgeBranch: (v: boolean) => void;
+  useSmartRewriter: boolean;
+  setUseSmartRewriter: (v: boolean) => void;
+  diversity: number;
+  setDiversity: (v: number) => void;
   hasVisualSignal: boolean;
   hasTextSignal: boolean;
   positiveFeedbackIds: string[];
@@ -58,6 +80,7 @@ interface QuerySidebarProps {
   setSelectedAspect: (v: AspectBucket | null) => void;
   loading: boolean;
   runSearch: (overrides?: Partial<SearchRequest>) => Promise<void>;
+  applyPreset: (preset: { text?: string; negativeText?: string; diversity?: number }) => void;
   resetAll: () => void;
 }
 
@@ -77,6 +100,16 @@ export function QuerySidebar({
   setCatalogAnchor,
   visualWeight,
   setVisualWeight,
+  fusionMethod,
+  setFusionMethod,
+  hybridFusion,
+  setHybridFusion,
+  useEdgeBranch,
+  setUseEdgeBranch,
+  useSmartRewriter,
+  setUseSmartRewriter,
+  diversity,
+  setDiversity,
   hasVisualSignal,
   hasTextSignal,
   positiveFeedbackIds,
@@ -89,8 +122,11 @@ export function QuerySidebar({
   setSelectedAspect,
   loading,
   runSearch,
+  applyPreset,
   resetAll,
 }: QuerySidebarProps) {
+  const [showAdvanced, setShowAdvanced] = useState(false);
+
   const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -104,9 +140,10 @@ export function QuerySidebar({
   };
 
   const categories = Object.entries(stats?.categories ?? {});
+  const vlmAvailable = Boolean(stats?.vlm_rewriter_available);
 
   return (
-    <aside className="w-full shrink-0 space-y-4 lg:w-[360px]">
+    <aside className="w-full shrink-0 space-y-4 lg:w-[368px]">
       <form
         onSubmit={(e) => {
           e.preventDefault();
@@ -126,7 +163,6 @@ export function QuerySidebar({
           </button>
         </div>
 
-        {/* Modality selector tabs (note: signals compose simultaneously when multiple are active!) */}
         <div className="grid grid-cols-3 gap-1 rounded-xl bg-slate-950 p-1 text-xs">
           <button
             type="button"
@@ -171,25 +207,53 @@ export function QuerySidebar({
           </button>
         </div>
 
-        {/* Always-accessible Text / Composed Modification Prompt */}
+        {/* Text / Modification Input + 1-Click Demo Presets */}
         <div className="space-y-2">
-          <label className="block text-xs font-medium text-slate-300">
-            {hasVisualSignal ? "Modification / Composed Prompt (CIR)" : "Semantic Text Query"}
-          </label>
+          <div className="flex items-center justify-between">
+            <label className="block text-xs font-medium text-slate-300">
+              {hasVisualSignal ? "Modification / Composed Prompt (CIR)" : "Semantic Text Query"}
+            </label>
+            {vlmAvailable && (
+              <button
+                type="button"
+                onClick={() => setUseSmartRewriter(!useSmartRewriter)}
+                className={`inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10px] font-medium transition ${
+                  useSmartRewriter
+                    ? "bg-amber-500/20 text-amber-300 ring-1 ring-amber-500/40"
+                    : "bg-slate-800 text-slate-400"
+                }`}
+                title="Use Kaggle Qwen2.5-VL-3B to rewrite complex/Vietnamese CIR prompts"
+              >
+                <Sparkles className="h-3 w-3" />
+                VLM Rewrite
+              </button>
+            )}
+          </div>
           <input
             type="text"
             value={text}
             onChange={(e) => setText(e.target.value)}
             placeholder={
               hasVisualSignal
-                ? "e.g., at sunset with warm golden light..."
-                : "e.g., misty mountain lake at sunrise..."
+                ? "e.g., at sunset without cars..."
+                : "e.g., mountain lake without snow -people..."
             }
             className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white placeholder-slate-500 focus:border-indigo-500 focus:outline-none"
           />
+          <div className="flex flex-wrap gap-1.5">
+            {DEMO_PRESETS.map((p) => (
+              <button
+                key={p.label}
+                type="button"
+                onClick={() => applyPreset(p)}
+                className="rounded-md border border-slate-800 bg-slate-950/80 px-2 py-0.5 text-[11px] text-slate-400 hover:border-indigo-500/40 hover:text-indigo-300"
+              >
+                {p.label}
+              </button>
+            ))}
+          </div>
         </div>
 
-        {/* Active visual panel: Sketch or Reference Image */}
         {activeTab === "sketch" && (
           <SketchPad
             value={sketchDataUrl}
@@ -206,7 +270,7 @@ export function QuerySidebar({
               <div className="relative overflow-hidden rounded-xl border border-indigo-500/40 bg-slate-950 p-2">
                 <div className="flex items-center gap-3">
                   <img
-                    src={catalogAnchor.image_url}
+                    src={catalogAnchor.thumbnail_url || catalogAnchor.image_url}
                     alt={catalogAnchor.title}
                     className="h-16 w-16 rounded-lg object-cover"
                   />
@@ -218,7 +282,7 @@ export function QuerySidebar({
                       {catalogAnchor.title}
                     </p>
                     <p className="text-[11px] text-slate-400">
-                      Add text above to compose a modified query!
+                      Add prompt above to compose modified query
                     </p>
                   </div>
                   <button
@@ -246,10 +310,10 @@ export function QuerySidebar({
                 </button>
               </div>
             ) : (
-              <label className="flex cursor-pointer flex-col items-center justify-center rounded-xl border border-dashed border-slate-700 bg-slate-950/60 px-4 py-7 text-center transition hover:border-indigo-500">
+              <label className="flex cursor-pointer flex-col items-center justify-center rounded-xl border border-dashed border-slate-700 bg-slate-950/60 px-4 py-6 text-center transition hover:border-indigo-500">
                 <ImagePlus className="mb-2 h-6 w-6 text-indigo-400" />
                 <span className="text-xs font-medium text-slate-200">
-                  Upload reference photo for Image / CIR search
+                  Upload or drop any image anywhere
                 </span>
                 <span className="mt-1 text-[11px] text-slate-500">PNG, JPG, WebP</span>
                 <input
@@ -267,7 +331,7 @@ export function QuerySidebar({
         <div className="space-y-1.5">
           <label className="flex items-center gap-1.5 text-xs font-medium text-slate-400">
             <MinusCircle className="h-3.5 w-3.5 text-rose-400" />
-            Exclude Concept (Vector Subtraction)
+            Exclude Concept (Orthogonal Rejection)
           </label>
           <input
             type="text"
@@ -278,13 +342,13 @@ export function QuerySidebar({
           />
         </div>
 
-        {/* Composed Fusion Balance Slider (visible whenever both Visual & Text are active) */}
+        {/* Composed Fusion Balance Slider */}
         {hasVisualSignal && hasTextSignal && (
           <div className="space-y-1.5 rounded-xl border border-indigo-500/30 bg-indigo-950/20 p-3">
             <div className="flex items-center justify-between text-xs">
               <span className="flex items-center gap-1 font-medium text-indigo-300">
                 <Sliders className="h-3.5 w-3.5" />
-                Composed Fusion (α)
+                {fusionMethod.toUpperCase()} Balance (α)
               </span>
               <span className="text-[11px] text-slate-300">
                 {Math.round(visualWeight * 100)}% Visual · {Math.round((1 - visualWeight) * 100)}% Text
@@ -302,9 +366,97 @@ export function QuerySidebar({
           </div>
         )}
 
+        {/* Diversity (MMR) Slider */}
+        <div className="space-y-1.5 rounded-xl border border-slate-800 bg-slate-950/70 px-3 py-2">
+          <div className="flex items-center justify-between text-[11px]">
+            <span className="font-medium text-slate-300">Result Diversity (Qdrant MMR)</span>
+            <span className="text-indigo-300">
+              {diversity === 0 ? "Off (Pure Rank)" : `${Math.round(diversity * 100)}% Diverse`}
+            </span>
+          </div>
+          <input
+            type="range"
+            min={0}
+            max={0.75}
+            step={0.15}
+            value={diversity}
+            onChange={(e) => setDiversity(Number(e.target.value))}
+            className="w-full accent-indigo-500"
+          />
+        </div>
+
+        {/* Advanced Engine Ablation Controls */}
+        <div>
+          <button
+            type="button"
+            onClick={() => setShowAdvanced((v) => !v)}
+            className="flex w-full items-center justify-between text-[11px] text-slate-400 hover:text-slate-200"
+          >
+            <span className="inline-flex items-center gap-1">
+              <Settings2 className="h-3.5 w-3.5" />
+              Retrieval Engine Controls
+            </span>
+            <span>{showAdvanced ? "Hide" : "Show"}</span>
+          </button>
+
+          {showAdvanced && (
+            <div className="mt-2 space-y-2.5 rounded-xl border border-slate-800 bg-slate-950 p-3 text-xs">
+              <div className="flex items-center justify-between">
+                <span className="text-slate-400">Hybrid Fusion</span>
+                <div className="flex gap-1">
+                  {(["dbsf", "rrf", "dense"] as const).map((m) => (
+                    <button
+                      key={m}
+                      type="button"
+                      onClick={() => setHybridFusion(m)}
+                      className={`rounded px-2 py-0.5 text-[11px] uppercase ${
+                        hybridFusion === m
+                          ? "bg-indigo-600 text-white"
+                          : "bg-slate-800 text-slate-400"
+                      }`}
+                    >
+                      {m}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between">
+                <span className="text-slate-400">CIR Geometry</span>
+                <div className="flex gap-1">
+                  {(["slerp", "lerp"] as const).map((g) => (
+                    <button
+                      key={g}
+                      type="button"
+                      onClick={() => setFusionMethod(g)}
+                      className={`rounded px-2 py-0.5 text-[11px] uppercase ${
+                        fusionMethod === g
+                          ? "bg-indigo-600 text-white"
+                          : "bg-slate-800 text-slate-400"
+                      }`}
+                    >
+                      {g}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <label className="flex cursor-pointer items-center justify-between">
+                <span className="text-slate-400">Dual Edge-SBIR Branch</span>
+                <input
+                  type="checkbox"
+                  checked={useEdgeBranch}
+                  onChange={(e) => setUseEdgeBranch(e.target.checked)}
+                  className="accent-indigo-500"
+                />
+              </label>
+            </div>
+          )}
+        </div>
+
         {(positiveFeedbackIds.length > 0 || negativeFeedbackIds.length > 0) && (
           <div className="rounded-xl border border-slate-800 bg-slate-950/80 px-3 py-2 text-xs text-slate-300">
-            Rocchio Feedback:{" "}
+            Relevance Feedback:{" "}
             <span className="text-emerald-400">+{positiveFeedbackIds.length} liked</span> ·{" "}
             <span className="text-rose-400">-{negativeFeedbackIds.length} disliked</span>
           </div>
@@ -324,7 +476,7 @@ export function QuerySidebar({
         </button>
       </form>
 
-      {/* Interactive Browsing Facets */}
+      {/* Interactive Facets */}
       <div className="space-y-4 rounded-2xl border border-slate-800 bg-slate-900/70 p-4">
         <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
           Interactive Facet Filters

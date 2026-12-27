@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { apiClient } from "../services/apiClient";
+import { apiClient, getApiBaseUrl, setApiBaseUrl } from "../services/apiClient";
 import type {
   AspectBucket,
   CatalogStats,
   ColorFamily,
+  FusionMethod,
   HealthResponse,
+  HybridFusionMode,
   ImageRecord,
   QueryDiagnostics,
   SearchHit,
@@ -13,7 +15,10 @@ import type {
 
 export type ActiveTab = "text" | "sketch" | "image";
 
+const PAGE_SIZE = 24;
+
 export function useSearchWorkspace() {
+  const [apiEndpoint, setApiEndpointState] = useState<string>(() => getApiBaseUrl());
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [stats, setStats] = useState<CatalogStats | null>(null);
 
@@ -25,7 +30,13 @@ export function useSearchWorkspace() {
   const [catalogAnchor, setCatalogAnchor] = useState<ImageRecord | null>(null);
 
   const [visualWeight, setVisualWeight] = useState(0.55);
-  const [negativeWeight, setNegativeWeight] = useState(0.35);
+  const [negativeWeight, setNegativeWeight] = useState(0.2);
+  const [fusionMethod, setFusionMethod] = useState<FusionMethod>("slerp");
+  const [hybridFusion, setHybridFusion] = useState<HybridFusionMode>("dbsf");
+  const [useEdgeBranch, setUseEdgeBranch] = useState(true);
+  const [useSmartRewriter, setUseSmartRewriter] = useState(false);
+  const [diversity, setDiversity] = useState(0.0);
+
   const [positiveFeedbackIds, setPositiveFeedbackIds] = useState<string[]>([]);
   const [negativeFeedbackIds, setNegativeFeedbackIds] = useState<string[]>([]);
 
@@ -36,9 +47,10 @@ export function useSearchWorkspace() {
   const [hits, setHits] = useState<SearchHit[]>([]);
   const [totalMatches, setTotalMatches] = useState(0);
   const [diagnostics, setDiagnostics] = useState<QueryDiagnostics | null>(null);
-  const [inspectedImage, setInspectedImage] = useState<SearchHit | null>(null);
+  const [inspectedIndex, setInspectedIndex] = useState<number | null>(null);
 
   const [loading, setLoading] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const abortRef = useRef<AbortController | null>(null);
@@ -52,6 +64,11 @@ export function useSearchWorkspace() {
       reference_image_id: catalogAnchor?.id ?? null,
       visual_weight: visualWeight,
       negative_weight: negativeWeight,
+      fusion_method: fusionMethod,
+      hybrid_fusion: hybridFusion,
+      use_edge_branch: useEdgeBranch,
+      use_smart_rewriter: useSmartRewriter,
+      diversity,
       positive_feedback_ids: positiveFeedbackIds,
       negative_feedback_ids: negativeFeedbackIds,
       filters: {
@@ -60,7 +77,7 @@ export function useSearchWorkspace() {
         aspect_bucket: selectedAspect,
         tags: [],
       },
-      top_k: 36,
+      top_k: PAGE_SIZE,
       offset: 0,
       ...overrides,
     }),
@@ -72,6 +89,11 @@ export function useSearchWorkspace() {
       catalogAnchor,
       visualWeight,
       negativeWeight,
+      fusionMethod,
+      hybridFusion,
+      useEdgeBranch,
+      useSmartRewriter,
+      diversity,
       positiveFeedbackIds,
       negativeFeedbackIds,
       selectedCategory,
@@ -81,46 +103,57 @@ export function useSearchWorkspace() {
   );
 
   const runSearch = useCallback(
-    async (overrides?: Partial<SearchRequest>) => {
+    async (overrides?: Partial<SearchRequest>, append = false) => {
       abortRef.current?.abort();
       const controller = new AbortController();
       abortRef.current = controller;
 
-      setLoading(true);
+      if (append) {
+        setLoadingMore(true);
+      } else {
+        setLoading(true);
+      }
       setError(null);
       try {
         const res = await apiClient.search(buildPayload(overrides), controller.signal);
-        setHits(res.hits);
+        setHits((prev) => (append ? [...prev, ...res.hits] : res.hits));
         setTotalMatches(res.total_matches);
         setDiagnostics(res.diagnostics);
+        if (!append) setInspectedIndex(null);
       } catch (err) {
         if ((err as Error).name === "AbortError") return;
         setError((err as Error).message || "Failed to execute search");
       } finally {
         if (abortRef.current === controller) {
           setLoading(false);
+          setLoadingMore(false);
         }
       }
     },
     [buildPayload],
   );
 
-  // Initial boot: fetch system health, catalog facets, and default browse gallery
+  const loadMetadata = useCallback(async (signal?: AbortSignal) => {
+    const [h, s] = await Promise.all([
+      apiClient.getHealth(signal).catch(() => null),
+      apiClient.getCatalogStats(signal).catch(() => null),
+    ]);
+    setHealth(h);
+    setStats(s);
+    if (h?.vlm_rewriter_available) {
+      setUseSmartRewriter(true);
+    }
+  }, []);
+
   useEffect(() => {
     const ctrl = new AbortController();
-    Promise.all([
-      apiClient.getHealth(ctrl.signal).catch(() => null),
-      apiClient.getCatalogStats(ctrl.signal).catch(() => null),
-    ]).then(([h, s]) => {
-      if (h) setHealth(h);
-      if (s) setStats(s);
-    });
+    void loadMetadata(ctrl.signal);
     void runSearch();
     return () => ctrl.abort();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Re-run automatically when facet filters or Rocchio feedback change
+  // Auto re-query on facets, feedback, diversity, or fusion algorithm toggles
   useEffect(() => {
     void runSearch();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -130,7 +163,28 @@ export function useSearchWorkspace() {
     selectedAspect,
     positiveFeedbackIds,
     negativeFeedbackIds,
+    diversity,
+    hybridFusion,
+    fusionMethod,
+    useEdgeBranch,
   ]);
+
+  const updateApiEndpoint = useCallback(
+    async (newUrl: string | null) => {
+      setApiBaseUrl(newUrl);
+      const normalized = getApiBaseUrl();
+      setApiEndpointState(normalized);
+      setInspectedIndex(null);
+      await loadMetadata();
+      await runSearch({ offset: 0 });
+    },
+    [loadMetadata, runSearch],
+  );
+
+  const loadMore = useCallback(() => {
+    if (loading || loadingMore || hits.length >= totalMatches) return;
+    void runSearch({ offset: hits.length }, true);
+  }, [loading, loadingMore, hits.length, totalMatches, runSearch]);
 
   const resetAll = useCallback(() => {
     setText("");
@@ -143,6 +197,8 @@ export function useSearchWorkspace() {
     setSelectedCategory(null);
     setSelectedColor(null);
     setSelectedAspect(null);
+    setDiversity(0.0);
+    setInspectedIndex(null);
     void runSearch({
       text: null,
       negative_text: null,
@@ -151,9 +207,36 @@ export function useSearchWorkspace() {
       reference_image_id: null,
       positive_feedback_ids: [],
       negative_feedback_ids: [],
+      diversity: 0.0,
       filters: { categories: [], colors: [], aspect_bucket: null, tags: [] },
+      offset: 0,
     });
   }, [runSearch]);
+
+  const applyPreset = useCallback(
+    (preset: { text?: string; negativeText?: string; diversity?: number }) => {
+      const nextText = preset.text ?? "";
+      const nextNeg = preset.negativeText ?? "";
+      const nextDiv = preset.diversity ?? diversity;
+      setActiveTab("text");
+      setCatalogAnchor(null);
+      setReferenceImageDataUrl(null);
+      setSketchDataUrl(null);
+      setText(nextText);
+      setNegativeText(nextNeg);
+      setDiversity(nextDiv);
+      void runSearch({
+        text: nextText || null,
+        negative_text: nextNeg || null,
+        sketch_data_url: null,
+        reference_image_data_url: null,
+        reference_image_id: null,
+        diversity: nextDiv,
+        offset: 0,
+      });
+    },
+    [diversity, runSearch],
+  );
 
   const useAsAnchor = useCallback(
     (image: ImageRecord, focusModifyText = false) => {
@@ -164,8 +247,29 @@ export function useSearchWorkspace() {
         void runSearch({
           reference_image_id: image.id,
           reference_image_data_url: null,
+          offset: 0,
         });
       }
+    },
+    [runSearch],
+  );
+
+  const handleGlobalImageFile = useCallback(
+    (file: File) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        const result = typeof reader.result === "string" ? reader.result : null;
+        if (!result) return;
+        setCatalogAnchor(null);
+        setReferenceImageDataUrl(result);
+        setActiveTab("image");
+        void runSearch({
+          reference_image_id: null,
+          reference_image_data_url: result,
+          offset: 0,
+        });
+      };
+      reader.readAsDataURL(file);
     },
     [runSearch],
   );
@@ -186,8 +290,11 @@ export function useSearchWorkspace() {
 
   const hasVisualSignal = Boolean(sketchDataUrl || referenceImageDataUrl || catalogAnchor);
   const hasTextSignal = Boolean(text.trim());
+  const inspectedHit = inspectedIndex !== null ? hits[inspectedIndex] ?? null : null;
 
   return {
+    apiEndpoint,
+    updateApiEndpoint,
     health,
     stats,
     activeTab,
@@ -206,6 +313,16 @@ export function useSearchWorkspace() {
     setVisualWeight,
     negativeWeight,
     setNegativeWeight,
+    fusionMethod,
+    setFusionMethod,
+    hybridFusion,
+    setHybridFusion,
+    useEdgeBranch,
+    setUseEdgeBranch,
+    useSmartRewriter,
+    setUseSmartRewriter,
+    diversity,
+    setDiversity,
     positiveFeedbackIds,
     negativeFeedbackIds,
     togglePositiveFeedback,
@@ -221,12 +338,17 @@ export function useSearchWorkspace() {
     hits,
     totalMatches,
     diagnostics,
-    inspectedImage,
-    setInspectedImage,
+    inspectedHit,
+    inspectedIndex,
+    setInspectedIndex,
     loading,
+    loadingMore,
     error,
     runSearch,
+    loadMore,
     resetAll,
+    applyPreset,
     useAsAnchor,
+    handleGlobalImageFile,
   };
 }
