@@ -24,6 +24,7 @@ class ImageRecord(BaseModel):
     id: str
     filename: str
     image_url: str
+    thumbnail_url: str | None = None
     title: str
     caption: str = ""
     category: str = "general"
@@ -39,7 +40,7 @@ class ImageRecord(BaseModel):
 
 
 class CatalogStats(BaseModel):
-    """Summary statistics and facet counts for the active image index."""
+    """Summary statistics and facet counts for the active Qdrant image collection."""
 
     total_images: int
     categories: dict[str, int] = Field(default_factory=dict)
@@ -48,3 +49,6 @@ class CatalogStats(BaseModel):
     encoder_id: str
     embedding_dim: int
     index_ready: bool
+    has_edge_vectors: bool = False
+    profile: str = "local"
+    vlm_rewriter_available: bool = False

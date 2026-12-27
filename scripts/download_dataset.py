@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
-"""Ingest local image folders or download curated open photos into data/raw & manifest.jsonl."""
+"""Ingest real multi-topic open images (Openverse / Picsum / Local / Kaggle) into manifest.jsonl."""
 
 from __future__ import annotations
 
 import argparse
+import csv
 import hashlib
 import io
+import json
 import sys
 from pathlib import Path
 
@@ -16,11 +18,24 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT_ROOT / "backend"))
 sys.path.insert(0, str(PROJECT_ROOT / "scripts"))
 
-from app.config import get_settings  # noqa: E402
-from app.schemas.media import ImageRecord  # noqa: E402
-from image_features import extract_visual_metadata  # noqa: E402
+from app.config import get_settings
+from app.schemas.media import ImageRecord
+from image_features import extract_visual_metadata
 
 SUPPORTED_EXTS = {".jpg", ".jpeg", ".png", ".webp"}
+
+DEFAULT_OPENVERSE_TOPICS: dict[str, str] = {
+    "mountain": "mountain peak landscape",
+    "ocean": "ocean wave beach coast",
+    "forest": "green forest pine trees",
+    "architecture": "bridge tower cathedral building",
+    "cat": "cat portrait feline",
+    "dog": "dog puppy portrait",
+    "bicycle": "bicycle street cycling",
+    "car": "vintage sports car street",
+    "coffee": "coffee cup latte table",
+    "city": "night city street neon lights",
+}
 
 
 def normalize_and_save(img: Image.Image, dest_path: Path, max_side: int = 896) -> tuple[int, int]:
@@ -74,6 +89,90 @@ def import_local_directory(source_dir: Path, max_side: int = 896) -> list[ImageR
     return records
 
 
+def download_openverse_topics(per_topic: int = 16, max_side: int = 768) -> list[ImageRecord]:
+    """Download real Creative-Commons multi-topic photos with clean metadata from Openverse API."""
+    settings = get_settings()
+    settings.raw_images_dir.mkdir(parents=True, exist_ok=True)
+    records: list[ImageRecord] = []
+    seen_ids: set[str] = set()
+
+    headers = {"User-Agent": "PrismSearch-CS419/1.0 (https://github.com/caoquanghung/PrismSearch)"}
+    with httpx.Client(follow_redirects=True, timeout=20.0, headers=headers) as client:
+        for category, query in DEFAULT_OPENVERSE_TOPICS.items():
+            try:
+                resp = client.get(
+                    "https://api.openverse.org/v1/images/",
+                    params={"q": query, "page_size": min(per_topic * 2, 50)},
+                )
+                resp.raise_for_status()
+                results = resp.json().get("results", [])
+            except Exception as exc:
+                print(f"[openverse] Skipping topic '{category}' due to fetch error: {exc}")
+                continue
+
+            saved_for_topic = 0
+            for item in results:
+                if saved_for_topic >= per_topic:
+                    break
+                raw_id = str(item.get("id", ""))
+                if not raw_id or raw_id in seen_ids:
+                    continue
+                img_url = item.get("thumbnail") or item.get("url")
+                if not img_url:
+                    continue
+
+                try:
+                    img_resp = client.get(str(img_url))
+                    if img_resp.status_code != 200 or len(img_resp.content) < 2048:
+                        continue
+                    with Image.open(io.BytesIO(img_resp.content)) as im:
+                        if min(im.size) < 120:
+                            continue
+                        img_id = f"ov-{category}-{raw_id[:10]}"
+                        fname = f"{img_id}.jpg"
+                        dest = settings.raw_images_dir / fname
+                        w, h = normalize_and_save(im, dest, max_side=max_side)
+                except Exception:
+                    continue
+
+                with Image.open(dest) as saved_im:
+                    bucket, dom_family, dom_hex, palette = extract_visual_metadata(saved_im)
+
+                raw_tags = [
+                    str(t.get("name", "")).strip().lower()
+                    for t in (item.get("tags") or [])
+                    if isinstance(t, dict) and t.get("name")
+                ]
+                tags = list(dict.fromkeys([category, dom_family, *raw_tags]))[:8]
+                title = str(item.get("title") or f"{category.title()} Scene").strip()[:120]
+                author = str(item.get("creator") or "Openverse Contributor").strip()[:60]
+
+                records.append(
+                    ImageRecord(
+                        id=img_id,
+                        filename=fname,
+                        image_url=f"/media/{fname}",
+                        title=title,
+                        caption=f"{title} — {category} ({', '.join(tags[:4])})",
+                        category=category,
+                        tags=tags,
+                        width=w,
+                        height=h,
+                        aspect_bucket=bucket,
+                        dominant_color=dom_family,
+                        dominant_hex=dom_hex,
+                        palette=palette,
+                        author=author,
+                        source_url=str(item.get("foreign_landing_url") or ""),
+                    )
+                )
+                seen_ids.add(raw_id)
+                saved_for_topic += 1
+            print(f"[openverse] Topic '{category}': saved {saved_for_topic} images")
+
+    return records
+
+
 def download_picsum_sample(count: int = 60, max_side: int = 800) -> list[ImageRecord]:
     """Download a compact royalty-free photo sample via Picsum Photos public listing API."""
     settings = get_settings()
@@ -103,8 +202,7 @@ def download_picsum_sample(count: int = 60, max_side: int = 800) -> list[ImageRe
                 dl_w = max(240, int(orig_w * scale))
                 dl_h = max(240, int(orig_h * scale))
 
-                img_url = f"https://picsum.photos/id/{pic_id}/{dl_w}/{dl_h}"
-                img_resp = client.get(img_url)
+                img_resp = client.get(f"https://picsum.photos/id/{pic_id}/{dl_w}/{dl_h}")
                 if img_resp.status_code != 200:
                     continue
 
@@ -136,60 +234,123 @@ def download_picsum_sample(count: int = 60, max_side: int = 800) -> list[ImageRe
                     )
                 )
                 collected += 1
-                print(f"[download] ({collected}/{count}) saved {fname}")
-
     return records
+
+
+def import_flickr_csv(
+    images_dir: Path,
+    captions_csv: Path,
+    limit: int = 25000,
+) -> list[dict[str, object]]:
+    """Index a Kaggle Flickr30k/8k mounted folder in-place via local_path (zero file duplication)."""
+    caption_map: dict[str, str] = {}
+    with captions_csv.open("r", encoding="utf-8", errors="ignore") as fh:
+        reader = csv.DictReader(fh)
+        for row in reader:
+            img_name = (row.get("image") or row.get("image_name") or "").strip()
+            cap = (row.get("caption") or row.get("comment") or "").strip()
+            if img_name and cap and img_name not in caption_map:
+                caption_map[img_name] = cap
+
+    manifest_entries: list[dict[str, object]] = []
+    files = sorted(
+        p for p in images_dir.iterdir() if p.is_file() and p.suffix.lower() in SUPPORTED_EXTS
+    )
+    for idx, path in enumerate(files[:limit]):
+        try:
+            with Image.open(path) as im:
+                w, h = im.size
+                bucket, dom_family, dom_hex, palette = extract_visual_metadata(im)
+        except Exception:
+            continue
+
+        cap = caption_map.get(path.name, path.stem.replace("_", " "))
+        tokens = [t.strip(".,!?:;").lower() for t in cap.split() if len(t) > 3][:8]
+        rec = ImageRecord(
+            id=f"fk-{idx:05d}",
+            filename=path.name,
+            image_url=f"/media/{path.name}",
+            title=cap[:90],
+            caption=cap,
+            category="photography",
+            tags=list(dict.fromkeys([dom_family, bucket, *tokens]))[:8],
+            width=w,
+            height=h,
+            aspect_bucket=bucket,
+            dominant_color=dom_family,
+            dominant_hex=dom_hex,
+            palette=palette,
+            author="Flickr30k",
+        )
+        obj = rec.model_dump()
+        obj["local_path"] = str(path.resolve())
+        manifest_entries.append(obj)
+    return manifest_entries
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Prepare image corpus and manifest.jsonl")
+    parser.add_argument("--import-dir", type=Path, help="Import images from local folder")
     parser.add_argument(
-        "--import-dir", type=Path, help="Import images from an existing local directory"
+        "--openverse-per-topic",
+        type=int,
+        default=0,
+        help="Fetch N real CC images per topic (10 topics)",
     )
     parser.add_argument(
-        "--picsum-count", type=int, default=0, help="Download N open photos from Picsum/Unsplash"
+        "--picsum-count", type=int, default=0, help="Download N open photos from Picsum"
     )
-    parser.add_argument(
-        "--append",
-        action="store_true",
-        help="Append to existing manifest.jsonl instead of replacing",
-    )
+    parser.add_argument("--kaggle-flickr-dir", type=Path, help="Kaggle Flickr images directory")
+    parser.add_argument("--kaggle-flickr-csv", type=Path, help="Kaggle Flickr captions CSV")
+    parser.add_argument("--limit", type=int, default=25000, help="Max images for Kaggle import")
+    parser.add_argument("--append", action="store_true", help="Append to existing manifest.jsonl")
     args = parser.parse_args()
 
     settings = get_settings()
     settings.processed_dir.mkdir(parents=True, exist_ok=True)
     manifest_path = settings.processed_dir / "manifest.jsonl"
 
-    records: list[ImageRecord] = []
+    raw_entries: list[dict[str, object]] = []
     if args.append and manifest_path.exists():
         for line in manifest_path.read_text(encoding="utf-8").splitlines():
             if line.strip():
-                records.append(ImageRecord.model_validate_json(line))
+                raw_entries.append(json.loads(line))
 
-    existing_ids = {r.id for r in records}
+    existing_ids = {str(e["id"]) for e in raw_entries}
 
-    new_records: list[ImageRecord] = []
-    if args.import_dir:
-        new_records.extend(import_local_directory(args.import_dir))
-    if args.picsum_count > 0:
-        new_records.extend(download_picsum_sample(count=args.picsum_count))
+    if args.kaggle_flickr_dir and args.kaggle_flickr_csv:
+        new_entries = import_flickr_csv(
+            args.kaggle_flickr_dir, args.kaggle_flickr_csv, limit=args.limit
+        )
+    else:
+        records: list[ImageRecord] = []
+        if args.import_dir:
+            records.extend(import_local_directory(args.import_dir))
+        if args.openverse_per_topic > 0:
+            records.extend(download_openverse_topics(per_topic=args.openverse_per_topic))
+        if args.picsum_count > 0:
+            records.extend(download_picsum_sample(count=args.picsum_count))
+        new_entries = [r.model_dump() for r in records]
 
-    if not args.import_dir and args.picsum_count <= 0:
+    if not new_entries and not (
+        args.import_dir or args.openverse_per_topic or args.picsum_count or args.kaggle_flickr_dir
+    ):
         parser.print_help()
         return
 
     added = 0
-    for rec in new_records:
-        if rec.id not in existing_ids:
-            records.append(rec)
-            existing_ids.add(rec.id)
+    for entry in new_entries:
+        eid = str(entry["id"])
+        if eid not in existing_ids:
+            raw_entries.append(entry)
+            existing_ids.add(eid)
             added += 1
 
     with manifest_path.open("w", encoding="utf-8") as fh:
-        for rec in records:
-            fh.write(rec.model_dump_json() + "\n")
+        for entry in raw_entries:
+            fh.write(json.dumps(entry) + "\n")
 
-    print(f"[dataset] Added {added} new images (total manifest records: {len(records)}).")
+    print(f"[dataset] Added {added} new images (total manifest records: {len(raw_entries)}).")
 
 
 if __name__ == "__main__":

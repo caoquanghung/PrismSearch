@@ -1,8 +1,8 @@
-# Data & Persistent Vector Index Layout
+# Data & Embedded Qdrant Index Layout
 
 - `raw/` — Source image files (`*.jpg`, `*.png`, `*.webp`) served statically under `/media/`.
+- `thumbnails/` — Compressed `480px` WebP thumbnails served under `/thumbnails/` for fast grid/tunnel loading.
 - `processed/manifest.jsonl` — One JSON object per indexed image (`id`, `filename`, `title`, `category`, `tags`, `width`, `height`, `aspect_bucket`, `dominant_color`, `palette`, `source_url`, `author`).
-- `index/embeddings.npy` — L2-normalized `float32` embedding matrix of shape `(N, D)`.
-- `index/index_meta.json` — Index generation metadata (`encoder_id`, `embedding_dim`, `count`, `created_at`).
+- `qdrant/` — Embedded Qdrant (`QdrantClient(path="data/qdrant")`) persistent storage holding collection `prism_images` (`photo` + `edge` dense cosine vectors + `bm25` sparse `Modifier.IDF` vectors + payload metadata) and `index_meta.json` (with `image_centroid` for Modality-Gap Centered SLERP).
 
-> Reproducible artifacts (`raw/*`, `processed/*`, `index/*`) are excluded from git and `<StudentID>.zip` (or bundled as a compact subset) and regenerated via `scripts/seed_demo_data.py`, `scripts/download_dataset.py`, and `scripts/build_index.py`.
+> Reproducible artifacts (`raw/*`, `thumbnails/*`, `processed/*`, `qdrant/`) are excluded from git and `<StudentID>.zip` by default, and regenerated via `make dataset-local && make index` (or mounted pre-built on Kaggle).

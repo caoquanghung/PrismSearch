@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import threading
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
@@ -17,18 +18,39 @@ from .core.service import (
 )
 
 
+class CachedStaticFiles(StaticFiles):
+    """StaticFiles wrapper adding Cache-Control headers for smoother tunnel/browser caching."""
+
+    async def get_response(self, path: str, scope):
+        response = await super().get_response(path, scope)
+        if response.status_code == 200:
+            response.headers.setdefault("Cache-Control", "public, max-age=86400")
+        return response
+
+
 def create_app(
     settings: Settings | None = None,
     retrieval_service: RetrievalService | None = None,
 ) -> FastAPI:
     cfg = settings or get_settings()
     cfg.raw_images_dir.mkdir(parents=True, exist_ok=True)
+    cfg.thumbnails_dir.mkdir(parents=True, exist_ok=True)
 
     @asynccontextmanager
     async def lifespan(application: FastAPI):
         if getattr(application.state, "retrieval_service", None) is None:
             application.state.retrieval_service = RetrievalService(cfg)
+
+        service: RetrievalService = application.state.retrieval_service
+        if cfg.warmup_on_startup and not service.encoder.is_loaded:
+            threading.Thread(
+                target=service.warmup,
+                name="prism-encoder-warmup",
+                daemon=True,
+            ).start()
         yield
+        if retrieval_service is None:
+            service.vector_store.close()
 
     application = FastAPI(
         title=cfg.app_name,
@@ -42,6 +64,7 @@ def create_app(
     application.add_middleware(
         CORSMiddleware,
         allow_origins=cfg.cors_origins,
+        allow_origin_regex=cfg.cors_origin_regex,
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
@@ -67,8 +90,13 @@ def create_app(
     application.include_router(catalog.router)
     application.include_router(search.router)
 
-    # Serve local raw images under /media/<filename>
-    application.mount("/media", StaticFiles(directory=str(cfg.raw_images_dir)), name="media")
+    # Serve local raw images and compressed thumbnails with browser caching
+    application.mount("/media", CachedStaticFiles(directory=str(cfg.raw_images_dir)), name="media")
+    application.mount(
+        "/thumbnails",
+        CachedStaticFiles(directory=str(cfg.thumbnails_dir)),
+        name="thumbnails",
+    )
 
     return application
 

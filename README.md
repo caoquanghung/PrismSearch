@@ -44,23 +44,32 @@ make frontend
 
 Open `http://127.0.0.1:5173` in your browser.
 
-### Option B — Full Semantic Multimodal Retrieval (OpenCLIP on Apple Silicon MPS)
+### Option B — Full Semantic Multimodal Retrieval (`local` Profile: SigLIP + Embedded Qdrant)
 
 ```bash
-# 1. Install PyTorch + OpenCLIP
+# 1. Install PyTorch + OpenCLIP + Transformers
 make setup-ml
 
-# 2. (Optional) Download real open photography sample or import your own photo folder
-.venv/bin/python scripts/download_dataset.py --picsum-count 120
-# or: .venv/bin/python scripts/download_dataset.py --import-dir /path/to/photos
+# 2. Download real multi-topic Creative Commons photos (10 sketch-friendly categories)
+make dataset-local
+# or import your own folder: .venv/bin/python scripts/download_dataset.py --import-dir /path/to/photos
 
-# 3. Build persistent OpenCLIP embeddings on disk
+# 3. Build Embedded Qdrant multi-vector index (photo + edge contour + sparse BM25 IDF)
 make index
 
-# 4. Run backend & frontend
+# 4. (Optional) Run quantitative retrieval ablation benchmark
+make eval
+
+# 5. Run backend & frontend
 make backend
 make frontend
 ```
+
+### Option C — Kaggle `2×T4` SOTA Profile (`ViT-SO400M-14-SigLIP-384` + `Qwen2.5-VL-3B`)
+
+1. Run [notebooks/01_kaggle_build_qdrant_index.ipynb](notebooks/01_kaggle_build_qdrant_index.ipynb) on Kaggle (`GPU T4 x2`) to index up to 25k–30k images (e.g. Flickr30k) and publish the output as a Kaggle Dataset.
+2. Run [notebooks/02_kaggle_prism_server.ipynb](notebooks/02_kaggle_prism_server.ipynb) to expose FastAPI over a Cloudflare HTTPS Quick Tunnel.
+3. Run `VITE_API_BASE_URL=https://<your-tunnel>.trycloudflare.com make frontend` locally.
 
 ---
 
@@ -79,13 +88,13 @@ make package
 ## 4. Disclosure of Retrieval Core & AI Tools Used (Assignment Rubric)
 
 - **Retrieval Core**:
-  - **OpenCLIP (`open_clip_torch`)** pretrained vision-language dual encoder (`ViT-B-32`, `laion2b_s34b_b79k` weights, 512-D shared unit hypersphere) running via PyTorch MPS acceleration.
-  - **Persistent Exact Cosine Vector Index** (`NumPy` L2-normalized `float32` matrix multiplication) with multimodal linear interpolation ($\alpha$-fusion), negative concept subtraction, and Rocchio relevance feedback.
+  - **Embedded Qdrant (`qdrant-client` Local Mode)** multi-vector hybrid store (`photo` + `edge` cosine dense vectors + `bm25` sparse vector with `Modifier.IDF`), `Fusion.DBSF`/`RRF`, `RecommendQuery`, and native `Mmr` diversity reranking.
+  - **OpenCLIP (`open_clip_torch`)** pretrained **`ViT-B-16-SigLIP`** (`webli`, 768-D, local profile) and **`ViT-SO400M-14-SigLIP-384`** (`webli`, 1152-D, Kaggle profile), paired with **OpenCV (`opencv-python-headless`)** Canny contour extraction, **Geodesic SLERP** CIR fusion, **Gram-Schmidt Orthogonal Vector Rejection** for linguistic negation, and optional **`Qwen2.5-VL-3B-Instruct`** query rewriting.
 - **AI Development Tools Used**:
-  - **Google Antigravity (AI Coding Assistant)**: Used to scaffold the FastAPI + React/TypeScript project architecture, design typed API contracts, implement unit/integration test harnesses, and structure documentation outlines. All retrieval logic, multimodal fusion formulations, dataset pipelines, and UI workflows were reviewed and verified locally.
+  - **Google Antigravity (AI Coding Assistant)**: Used to scaffold the FastAPI + React/TypeScript project architecture, integrate Embedded Qdrant + SigLIP + OpenCV pipelines, design typed API contracts, implement unit/integration test harnesses, and structure documentation outlines. All retrieval logic, multimodal fusion formulations, dataset pipelines, and UI workflows were reviewed and verified locally.
 
 ---
 
 ## 5. Architecture Decision Log & Roadmap
 
-All architectural trade-offs, SOTA retrieval design choices (SLERP, Orthogonal Negation, Dual Photo/Edge SBIR, Hybrid BM25F + SRRF, Rocchio/MMR), and the 5-phase roadmap are documented in [docs/DECISION_LOG.md](docs/DECISION_LOG.md).
+All architectural trade-offs, SOTA & open-source retrieval design choices (Dual-Profile Local + Kaggle 2×T4, Embedded Qdrant, Centered SLERP, Orthogonal Negation, Dual Photo/Edge SBIR, Hybrid DBSF/RRF, MMR), and the 5-phase roadmap are documented in [docs/DECISION_LOG.md](docs/DECISION_LOG.md).

@@ -48,7 +48,7 @@ def main() -> None:
     parser.add_argument(
         "--include-data",
         action="store_true",
-        help="Include current data/raw, data/processed, and data/index inside the ZIP",
+        help="Include current data/raw, data/thumbnails, data/processed, and data/qdrant inside the ZIP",
     )
     args = parser.parse_args()
 
@@ -72,10 +72,8 @@ def main() -> None:
     print(f"[package] Created {zip_path} ({file_count} files, {size_mb:.2f} MiB)")
     print("[package] Rubric verification checklist:")
     print("  [x] 1. Source code + setup & run instructions (README.md)")
-    print("  [ ] 2. Video demo (add MP4 or link into demo/ before final zip)")
-    print(
-        "  [ ] 3. Short report / slide deck + AI tools & Retrieval Core disclosure (see docs/REPORT_OUTLINE.md)"
-    )
+    print("  [ ] 2. Video demo (add MP4 or link before final zip)")
+    print("  [ ] 3. Short report / slide deck + AI tools & Retrieval Core disclosure")
 
 
 if __name__ == "__main__":

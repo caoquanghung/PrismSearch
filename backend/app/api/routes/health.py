@@ -15,11 +15,14 @@ class HealthResponse(BaseModel):
     status: str
     app_name: str
     version: str
+    profile: str
     encoder_id: str
     encoder_loaded: bool
     openclip_available: bool
+    vlm_rewriter_available: bool
     device: str
     index_ready: bool
+    has_edge_vectors: bool
     indexed_images: int
 
 
@@ -32,11 +35,14 @@ def get_health(
         status="ok",
         app_name=settings.app_name,
         version=settings.app_version,
+        profile=settings.profile,
         encoder_id=service.encoder.encoder_id,
         encoder_loaded=service.encoder.is_loaded,
         openclip_available=is_openclip_installed(),
+        vlm_rewriter_available=service.rewriter.is_available,
         device=service.encoder.device,
         index_ready=service.vector_store.is_ready,
+        has_edge_vectors=service.vector_store.has_edge_vectors,
         indexed_images=service.vector_store.count,
     )
 
