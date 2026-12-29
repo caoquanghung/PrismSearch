@@ -89,11 +89,17 @@ def create_app(
     application.include_router(catalog.router)
     application.include_router(search.router)
 
-    # Serve local raw images and compressed thumbnails with browser caching
-    application.mount("/media", CachedStaticFiles(directory=str(cfg.raw_images_dir)), name="media")
+    # Serve local raw images and compressed thumbnails with browser caching & symlink support
+    raw_dir = cfg.raw_images_dir.resolve()
+    thumb_dir = cfg.thumbnails_dir.resolve()
+    application.mount(
+        "/media",
+        CachedStaticFiles(directory=str(raw_dir), follow_symlink=True),
+        name="media",
+    )
     application.mount(
         "/thumbnails",
-        CachedStaticFiles(directory=str(cfg.thumbnails_dir)),
+        CachedStaticFiles(directory=str(thumb_dir), follow_symlink=True),
         name="thumbnails",
     )
 
