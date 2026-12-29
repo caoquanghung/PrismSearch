@@ -51,6 +51,9 @@ class SmartCIRRewriter:
     def model_name(self) -> str:
         return self._model_name
 
+    def warmup(self) -> None:
+        self._ensure_loaded()
+
     def _ensure_loaded(self) -> None:
         if self._model is not None or not self._enabled:
             return
@@ -114,7 +117,7 @@ class SmartCIRRewriter:
         ).to(self._device)
 
         with torch.inference_mode():
-            generated_ids = self._model.generate(**inputs, max_new_tokens=160, do_sample=False)
+            generated_ids = self._model.generate(**inputs, max_new_tokens=72, do_sample=False)
             trimmed = generated_ids[:, inputs["input_ids"].shape[1] :]
             raw_out = self._processor.batch_decode(trimmed, skip_special_tokens=True)[0].strip()
 

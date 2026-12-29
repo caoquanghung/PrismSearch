@@ -140,8 +140,9 @@ export function useSearchWorkspace() {
     ]);
     setHealth(h);
     setStats(s);
-    if (h?.vlm_rewriter_available) {
-      setUseSmartRewriter(true);
+    // Keep VLM Rewrite opt-in so standard searches stay < 100ms
+    if (!h?.vlm_rewriter_available) {
+      setUseSmartRewriter(false);
     }
   }, []);
 
@@ -153,7 +154,7 @@ export function useSearchWorkspace() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Auto re-query on facets, feedback, diversity, or fusion algorithm toggles
+  // Auto re-query on facets, feedback, or engine mode switches immediately
   useEffect(() => {
     void runSearch();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -163,11 +164,19 @@ export function useSearchWorkspace() {
     selectedAspect,
     positiveFeedbackIds,
     negativeFeedbackIds,
-    diversity,
     hybridFusion,
     fusionMethod,
     useEdgeBranch,
   ]);
+
+  // Debounce slider-driven MMR diversity updates (120ms) for smooth dragging
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      void runSearch();
+    }, 120);
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [diversity]);
 
   const updateApiEndpoint = useCallback(
     async (newUrl: string | null) => {

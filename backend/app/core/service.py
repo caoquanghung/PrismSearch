@@ -16,7 +16,7 @@ from .encoders.preprocess import decode_data_url_image, preprocess_sketch_canvas
 from .fusion import MultimodalQueryComposer
 from .index import QdrantVectorStore, build_qdrant_filter
 from .query_parser import build_sparse_bm25_vector, parse_multimodal_text_query
-from .rewriter import SmartCIRRewriter
+from .rewriter import RewriteResult, SmartCIRRewriter
 
 
 class IndexNotReadyError(RuntimeError):
@@ -31,25 +31,26 @@ class ResourceNotFoundError(KeyError):
     """Raised when a referenced catalog image_id does not exist."""
 
 
-class _LRUEmbeddingCache:
-    """Thread-safe SHA-256 keyed LRU cache for query text, image, and sketch embeddings."""
+class _LRUValueCache[T]:
+    """Thread-safe SHA-256 keyed LRU cache for query embeddings & VLM rewrites."""
 
     def __init__(self, maxsize: int = 512) -> None:
         self._maxsize = max(16, maxsize)
-        self._store: OrderedDict[str, np.ndarray] = OrderedDict()
+        self._store: OrderedDict[str, T] = OrderedDict()
         self._lock = Lock()
 
-    def get(self, key: str) -> np.ndarray | None:
+    def get(self, key: str) -> T | None:
         with self._lock:
-            vec = self._store.get(key)
-            if vec is None:
+            val = self._store.get(key)
+            if val is None:
                 return None
             self._store.move_to_end(key)
-            return vec.copy()
+            return val.copy() if isinstance(val, np.ndarray) else val  # type: ignore[return-value]
 
-    def put(self, key: str, vec: np.ndarray) -> None:
+    def put(self, key: str, val: T) -> None:
         with self._lock:
-            self._store[key] = vec.copy()
+            stored = val.copy() if isinstance(val, np.ndarray) else val
+            self._store[key] = stored  # type: ignore[assignment]
             self._store.move_to_end(key)
             while len(self._store) > self._maxsize:
                 self._store.popitem(last=False)
@@ -60,7 +61,7 @@ class _LRUEmbeddingCache:
 
 
 class RetrievalService:
-    """SOTA Multimodal Retrieval Service backed by Embedded Qdrant + SigLIP + SLERP + LRU Cache."""
+    """SOTA Multimodal Retrieval Service backed by Embedded Qdrant + Hot-Cache + SigLIP + SLERP."""
 
     def __init__(
         self,
@@ -79,13 +80,17 @@ class RetrievalService:
             device=settings.vlm_device,
             enabled=bool(settings.enable_vlm_rewriter),
         )
-        self._cache = _LRUEmbeddingCache(maxsize=settings.embedding_cache_size)
+        self._cache = _LRUValueCache[np.ndarray](maxsize=settings.embedding_cache_size)
+        self._rewrite_cache = _LRUValueCache[RewriteResult](maxsize=256)
 
     def warmup(self) -> None:
         self.encoder.warmup()
+        if self.rewriter.is_available:
+            self.rewriter.warmup()
 
     def reload_index(self) -> bool:
         self._cache.clear()
+        self._rewrite_cache.clear()
         return self.vector_store.load()
 
     def get_catalog_stats(self) -> CatalogStats:
@@ -201,6 +206,7 @@ class RetrievalService:
             q_filter = build_qdrant_filter(req.filters)
             items, total_matches = self.vector_store.browse(
                 q_filter=q_filter,
+                metadata_filter=req.filters,
                 top_k=top_k,
                 offset=req.offset,
             )
@@ -227,7 +233,7 @@ class RetrievalService:
 
         self._validate_index_alignment()
 
-        # --- Fast Path 2: Pure Relevance Feedback via Qdrant RecommendQuery ---
+        # --- Fast Path 2: Pure Relevance Feedback ---
         is_feedback_only = has_pos_fb and not (
             has_text or has_neg_text or has_sketch or has_ref_upload or has_ref_id
         )
@@ -238,6 +244,7 @@ class RetrievalService:
                 positive_ids=req.positive_feedback_ids,
                 negative_ids=req.negative_feedback_ids,
                 q_filter=q_filter,
+                metadata_filter=req.filters,
                 top_k=top_k,
                 offset=req.offset,
             )
@@ -264,7 +271,7 @@ class RetrievalService:
                 ),
             )
 
-        # --- Stage 0: Parse inline negations & optional VLM Smart Rewrite ---
+        # --- Stage 0: Parse inline negations & optional cached VLM Smart Rewrite ---
         parsed = parse_multimodal_text_query(req.text, req.negative_text)
         rewritten_prompt: str | None = None
         rewriter_ms = 0.0
@@ -272,22 +279,35 @@ class RetrievalService:
 
         if req.use_smart_rewriter and self.rewriter.is_available and parsed.positive_text:
             t_rw0 = time.perf_counter()
-            ref_pil: Image.Image | None = None
-            if has_ref_upload and req.reference_image_data_url:
-                ref_pil = decode_data_url_image(req.reference_image_data_url)
-            elif has_ref_id and req.reference_image_id:
-                rec = self.vector_store.get_record(req.reference_image_id.strip())
-                if rec is not None:
-                    local_img_path = self.settings.raw_images_dir / rec.filename
-                    if local_img_path.exists():
-                        with Image.open(local_img_path) as im:
-                            ref_pil = im.convert("RGB")
+            ref_key = "none"
+            if has_ref_id and req.reference_image_id:
+                ref_key = f"id:{req.reference_image_id.strip()}"
+            elif has_ref_upload and req.reference_image_data_url:
+                ref_key = hashlib.sha256(req.reference_image_data_url.encode("utf-8")).hexdigest()[
+                    :16
+                ]
 
-            rw = self.rewriter.rewrite(
-                user_text=parsed.positive_text,
-                reference_image=ref_pil,
-                default_alpha=req.visual_weight,
-            )
+            rw_cache_key = f"rw:{parsed.positive_text}|{ref_key}"
+            rw = self._rewrite_cache.get(rw_cache_key)
+            if rw is None:
+                ref_pil: Image.Image | None = None
+                if has_ref_upload and req.reference_image_data_url:
+                    ref_pil = decode_data_url_image(req.reference_image_data_url)
+                elif has_ref_id and req.reference_image_id:
+                    rec = self.vector_store.get_record(req.reference_image_id.strip())
+                    if rec is not None:
+                        local_img_path = self.settings.raw_images_dir / rec.filename
+                        if local_img_path.exists():
+                            with Image.open(local_img_path) as im:
+                                ref_pil = im.convert("RGB")
+
+                rw = self.rewriter.rewrite(
+                    user_text=parsed.positive_text,
+                    reference_image=ref_pil,
+                    default_alpha=req.visual_weight,
+                )
+                self._rewrite_cache.put(rw_cache_key, rw)
+
             rewriter_ms = (time.perf_counter() - t_rw0) * 1000.0
             rewritten_prompt = rw.positive_prompt
             effective_alpha = rw.suggested_alpha
@@ -365,7 +385,7 @@ class RetrievalService:
         )
         encode_ms = (time.perf_counter() - t_enc0) * 1000.0
 
-        # --- Stage 2: Embedded Qdrant Hybrid / Dual-Edge / MMR Ranking ---
+        # --- Stage 2: Accelerated Hybrid / Dual-Edge / MMR Ranking ---
         t_search0 = time.perf_counter()
 
         exclude_ids: set[str] = set(req.negative_feedback_ids)
@@ -378,12 +398,10 @@ class RetrievalService:
 
         q_filter = build_qdrant_filter(req.filters, exclude_ids=exclude_ids or None)
 
-        # Dual photo + edge query vector when sketch is active
         edge_query_vec: np.ndarray | None = None
         if req.use_edge_branch and sketch_vec is not None and self.vector_store.has_edge_vectors:
             edge_query_vec = composed.vector if composed.resolved_mode == "composed" else sketch_vec
 
-        # Sparse BM25 vector when positive text is present
         sparse_query_vec = (
             build_sparse_bm25_vector(positive_text)
             if positive_text and req.hybrid_fusion != "dense"
@@ -395,6 +413,8 @@ class RetrievalService:
             edge_query_vec=edge_query_vec,
             sparse_query_vec=sparse_query_vec,
             q_filter=q_filter,
+            metadata_filter=req.filters,
+            exclude_ids=exclude_ids or None,
             hybrid_fusion=req.hybrid_fusion,
             diversity=req.diversity,
             top_k=top_k,
