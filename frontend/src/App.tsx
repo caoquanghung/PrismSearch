@@ -85,6 +85,10 @@ export function App() {
           selectedAspect={ws.selectedAspect}
           setSelectedAspect={ws.setSelectedAspect}
           loading={ws.loading}
+          sampleImages={ws.sampleImages}
+          loadingSamples={ws.loadingSamples}
+          onRefreshSamples={ws.refreshSamples}
+          onPickDatasetSample={(img) => ws.useAsAnchor(img, false)}
           runSearch={ws.runSearch}
           applyPreset={ws.applyPreset}
           resetAll={ws.resetAll}

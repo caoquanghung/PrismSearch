@@ -45,6 +45,8 @@ export function useSearchWorkspace() {
   const [selectedAspect, setSelectedAspect] = useState<AspectBucket | null>(null);
 
   const [hits, setHits] = useState<SearchHit[]>([]);
+  const [sampleImages, setSampleImages] = useState<ImageRecord[]>([]);
+  const [loadingSamples, setLoadingSamples] = useState(false);
   const [totalMatches, setTotalMatches] = useState(0);
   const [diagnostics, setDiagnostics] = useState<QueryDiagnostics | null>(null);
   const [inspectedIndex, setInspectedIndex] = useState<number | null>(null);
@@ -133,6 +135,20 @@ export function useSearchWorkspace() {
     [buildPayload],
   );
 
+  const loadSampleImages = useCallback(async (totalCount?: number) => {
+    setLoadingSamples(true);
+    try {
+      const cap = Math.max(0, (totalCount ?? stats?.total_images ?? 24) - 6);
+      const randOffset = cap > 0 ? Math.floor(Math.random() * Math.min(cap, 2000)) : 0;
+      const res = await apiClient.search({ top_k: 6, offset: randOffset });
+      setSampleImages(res.hits.map((h) => h.image));
+    } catch {
+      // ignore transient errors during sample refresh
+    } finally {
+      setLoadingSamples(false);
+    }
+  }, [stats?.total_images]);
+
   const loadMetadata = useCallback(async (signal?: AbortSignal) => {
     const [h, s] = await Promise.all([
       apiClient.getHealth(signal).catch(() => null),
@@ -144,7 +160,10 @@ export function useSearchWorkspace() {
     if (!h?.vlm_rewriter_available) {
       setUseSmartRewriter(false);
     }
-  }, []);
+    if (h?.index_ready && h.indexed_images > 0) {
+      void loadSampleImages(h.indexed_images);
+    }
+  }, [loadSampleImages]);
 
   useEffect(() => {
     const ctrl = new AbortController();
@@ -345,6 +364,9 @@ export function useSearchWorkspace() {
     hasVisualSignal,
     hasTextSignal,
     hits,
+    sampleImages,
+    loadingSamples,
+    refreshSamples: () => void loadSampleImages(),
     totalMatches,
     diagnostics,
     inspectedHit,

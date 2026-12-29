@@ -5,6 +5,7 @@ import {
   RotateCcw,
   Search,
   Settings2,
+  Shuffle,
   Sliders,
   Sparkles,
   Type,
@@ -79,6 +80,10 @@ interface QuerySidebarProps {
   selectedAspect: AspectBucket | null;
   setSelectedAspect: (v: AspectBucket | null) => void;
   loading: boolean;
+  sampleImages: ImageRecord[];
+  loadingSamples: boolean;
+  onRefreshSamples: () => void;
+  onPickDatasetSample: (image: ImageRecord) => void;
   runSearch: (overrides?: Partial<SearchRequest>) => Promise<void>;
   applyPreset: (preset: { text?: string; negativeText?: string; diversity?: number }) => void;
   resetAll: () => void;
@@ -121,6 +126,10 @@ export function QuerySidebar({
   selectedAspect,
   setSelectedAspect,
   loading,
+  sampleImages,
+  loadingSamples,
+  onRefreshSamples,
+  onPickDatasetSample,
   runSearch,
   applyPreset,
   resetAll,
@@ -310,12 +319,12 @@ export function QuerySidebar({
                 </button>
               </div>
             ) : (
-              <label className="flex cursor-pointer flex-col items-center justify-center rounded-xl border border-dashed border-slate-700 bg-slate-950/60 px-4 py-6 text-center transition hover:border-indigo-500">
-                <ImagePlus className="mb-2 h-6 w-6 text-indigo-400" />
+              <label className="flex cursor-pointer flex-col items-center justify-center rounded-xl border border-dashed border-slate-700 bg-slate-950/60 px-4 py-5 text-center transition hover:border-indigo-500">
+                <ImagePlus className="mb-1.5 h-5 w-5 text-indigo-400" />
                 <span className="text-xs font-medium text-slate-200">
                   Upload or drop any image anywhere
                 </span>
-                <span className="mt-1 text-[11px] text-slate-500">PNG, JPG, WebP</span>
+                <span className="mt-0.5 text-[11px] text-slate-500">PNG, JPG, WebP</span>
                 <input
                   type="file"
                   accept="image/*"
@@ -323,6 +332,52 @@ export function QuerySidebar({
                   className="hidden"
                 />
               </label>
+            )}
+
+            {/* Quick 1-click Dataset Sample Picker for instant Image Retrieval & CIR */}
+            {sampleImages.length > 0 && (
+              <div className="space-y-1.5 rounded-xl border border-slate-800 bg-slate-950/70 p-2.5">
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] font-medium text-slate-300">
+                    Pick from Dataset (1-click search)
+                  </span>
+                  <button
+                    type="button"
+                    onClick={onRefreshSamples}
+                    disabled={loadingSamples}
+                    className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] text-indigo-300 hover:bg-slate-800 disabled:opacity-50"
+                    title="Shuffle random dataset samples"
+                  >
+                    <Shuffle className="h-3 w-3" />
+                    Shuffle
+                  </button>
+                </div>
+                <div className="grid grid-cols-3 gap-1.5">
+                  {sampleImages.map((img) => {
+                    const isSelected = catalogAnchor?.id === img.id;
+                    return (
+                      <button
+                        key={img.id}
+                        type="button"
+                        onClick={() => onPickDatasetSample(img)}
+                        className={`group relative aspect-[4/3] overflow-hidden rounded-lg border transition ${
+                          isSelected
+                            ? "border-indigo-400 ring-2 ring-indigo-500/60"
+                            : "border-slate-800 hover:border-indigo-500/60"
+                        }`}
+                        title={img.title}
+                      >
+                        <img
+                          src={img.thumbnail_url || img.image_url}
+                          alt={img.title}
+                          loading="lazy"
+                          className="h-full w-full object-cover transition group-hover:scale-105"
+                        />
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
             )}
           </div>
         )}
