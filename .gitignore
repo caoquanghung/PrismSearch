@@ -29,9 +29,11 @@ data/index/*
 data/qdrant/
 
 
-# Packaging output
+# Packaging output & large demo binaries
 dist/
 *.zip
+demo/*.mp4
+demo/sample_queries/
 
 # macOS / Editor
 .DS_Store

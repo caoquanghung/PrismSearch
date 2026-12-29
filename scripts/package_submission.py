@@ -56,7 +56,10 @@ def main() -> None:
     dist_dir.mkdir(parents=True, exist_ok=True)
     zip_path = dist_dir / f"{args.student_id}.zip"
 
+    has_video = False
+    has_report = False
     file_count = 0
+
     with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
         for abs_path in sorted(PROJECT_ROOT.rglob("*")):
             if not abs_path.is_file():
@@ -64,6 +67,10 @@ def main() -> None:
             rel = abs_path.relative_to(PROJECT_ROOT)
             if not should_include(rel, include_data=args.include_data):
                 continue
+            if rel.suffix.lower() in {".mp4", ".mov", ".webm"} and rel.parts[0] == "demo":
+                has_video = True
+            if rel.suffix.lower() in {".pdf", ".pptx"} and rel.parts[0] == "report":
+                has_report = True
             arcname = Path(args.student_id) / rel
             zf.write(abs_path, arcname=str(arcname))
             file_count += 1
@@ -72,8 +79,10 @@ def main() -> None:
     print(f"[package] Created {zip_path} ({file_count} files, {size_mb:.2f} MiB)")
     print("[package] Rubric verification checklist:")
     print("  [x] 1. Source code + setup & run instructions (README.md)")
-    print("  [ ] 2. Video demo (add MP4 or link before final zip)")
-    print("  [ ] 3. Short report / slide deck + AI tools & Retrieval Core disclosure")
+    print(f"  [{'x' if has_video else ' '}] 2. Video demo (demo/PrismSearch_demo.mp4)")
+    print(
+        f"  [{'x' if has_report else ' '}] 3. Short report / slide deck (report/PrismSearch_Report_{args.student_id}.pdf)"
+    )
 
 
 if __name__ == "__main__":
