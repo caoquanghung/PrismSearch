@@ -81,7 +81,7 @@ def main() -> None:
     print("  [x] 1. Source code + setup & run instructions (README.md)")
     print(f"  [{'x' if has_video else ' '}] 2. Video demo (demo/PrismSearch_demo.mp4)")
     print(
-        f"  [{'x' if has_report else ' '}] 3. Short report / slide deck (report/PrismSearch_Report_{args.student_id}.pdf)"
+        f"  [{'x' if has_report else ' '}] 3. Formal report + slide deck (report/PrismSearch_Report_{args.student_id}.pdf, report/PrismSearch_Slides_{args.student_id}.pdf)"
     )
 
 
