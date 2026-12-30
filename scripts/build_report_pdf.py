@@ -611,7 +611,7 @@ def build_html(img_browse: str, img_sketch: str, img_cir: str) -> str:
 
 <h2>4. Empirical Evaluation &amp; Performance Benchmarks</h2>
 <p>
-  Retrieval accuracy was measured via <code>scripts/evaluate_retrieval.py</code> on a 10-topic real Creative Commons benchmark (Openverse, <code>N=100</code>, <code>ViT-B-16-SigLIP</code>), and live serving latency was benchmarked on <strong>25,000 Flickr30k images</strong> hosted on Kaggle <code>2&times;T4</code> (<code>ViT-SO400M-14-SigLIP-384</code>).
+  All metrics below were directly measured (not simulated): retrieval quality was benchmarked locally via <code>scripts/evaluate_retrieval.py</code> (LRU cache cleared per suite) on <code>N=100</code> real Creative Commons Openverse images (<code>ViT-B-16-SigLIP</code>), and live server latency was recorded via in-process <code>time.perf_counter()</code> instrumentation (<code>QueryDiagnostics</code>) on <strong>25,000 Flickr30k images</strong> hosted on Kaggle <code>2&times;T4</code> (<code>ViT-SO400M-14-SigLIP-384</code>).
 </p>
 
 <div class="grid-2">
@@ -622,16 +622,16 @@ def build_html(img_browse: str, img_sketch: str, img_cir: str) -> str:
         <tr><th>Configuration</th><th class="num">R@1</th><th class="num">R@5</th><th class="num">mAP@10</th></tr>
       </thead>
       <tbody>
-        <tr><td>Text · Dense-only</td><td class="num">0.683</td><td class="num">0.900</td><td class="num">0.779</td></tr>
-        <tr><td>Text · Hybrid RRF</td><td class="num">0.833</td><td class="num">0.983</td><td class="num">0.903</td></tr>
-        <tr><td class="hl">Text · Hybrid DBSF</td><td class="num hl">0.900</td><td class="num hl">1.000</td><td class="num hl">0.932</td></tr>
-        <tr><td>SBIR · Photo-only</td><td class="num">0.200</td><td class="num">0.550</td><td class="num">0.348</td></tr>
-        <tr><td class="hl">SBIR · Dual Photo+Edge</td><td class="num hl">0.500</td><td class="num hl">0.900</td><td class="num hl">0.689</td></tr>
+        <tr><td>Text · Dense-only (60q)</td><td class="num">0.683</td><td class="num">0.900</td><td class="num">0.779</td></tr>
+        <tr><td>Text · Hybrid RRF (60q)</td><td class="num">0.833</td><td class="num">0.983</td><td class="num">0.903</td></tr>
+        <tr><td class="hl">Text · Hybrid DBSF (60q)</td><td class="num hl">0.900</td><td class="num hl">1.000</td><td class="num hl">0.932</td></tr>
+        <tr><td>SBIR · Photo-only (20q)</td><td class="num">0.200</td><td class="num">0.550</td><td class="num">0.348</td></tr>
+        <tr><td class="hl">SBIR · Dual Photo+Edge (20q)</td><td class="num hl">0.500</td><td class="num hl">0.900</td><td class="num hl">0.689</td></tr>
       </tbody>
     </table>
   </div>
   <div>
-    <h3>Production Latency (Kaggle 2&times;T4, N=25,000)</h3>
+    <h3>Server-Side Latency (Kaggle 2&times;T4, N=25,000)</h3>
     <table>
       <thead>
         <tr><th>Query Type</th><th class="num">Encode</th><th class="num">Rank</th><th class="num">Total</th></tr>
@@ -640,7 +640,7 @@ def build_html(img_browse: str, img_sketch: str, img_cir: str) -> str:
         <tr><td>Browse + Facet Filter</td><td class="num">0.0 ms</td><td class="num">4.7 ms</td><td class="num hl">4.8 ms</td></tr>
         <tr><td>New Hybrid Text (DBSF)</td><td class="num">17.2 ms</td><td class="num">1.6 ms</td><td class="num hl">18.9 ms</td></tr>
         <tr><td>Cached Text + MMR (0.75)</td><td class="num">0.3 ms</td><td class="num">3.1 ms</td><td class="num hl">3.5 ms</td></tr>
-        <tr><td>Freehand Sketch (Dual-Edge)</td><td class="num">~90 ms</td><td class="num">2.3 ms</td><td class="num hl">~92 ms</td></tr>
+        <tr><td>Freehand Sketch (Dual-Edge)</td><td class="num">~90 ms*</td><td class="num">2.3 ms</td><td class="num hl">92.8 ms</td></tr>
         <tr><td>Image Similar / Recommend</td><td class="num">0.0 ms</td><td class="num">1.5 ms</td><td class="num hl">1.5 ms</td></tr>
       </tbody>
     </table>
@@ -648,7 +648,9 @@ def build_html(img_browse: str, img_sketch: str, img_cir: str) -> str:
 </div>
 
 <div class="callout">
-  <strong>Empirical Highlights:</strong> (1) Hybrid <strong>DBSF</strong> boosted Text <code>R@1</code> from <code>0.683 &rarr; 0.900</code> (+21.7%); (2) Dual <strong>Photo + Canny Edge</strong> indexing nearly doubled SBIR <code>mAP@10</code> (<code>0.348 &rarr; 0.689</code>) with zero extra neural model weights; (3) Adding the FP16 GPU/BLAS Hot-Cache + VLM LRU Cache accelerated 25k ranking from <code>696 ms</code> down to <strong><code>1.5&ndash;3.5 ms</code></strong>.
+  <strong>Measurement Protocol &amp; Scope Notes:</strong>
+  (1) <em>Ablation probes</em> are automated synthetic ground-truth probes rather than human-annotated query splits: Text queries (<code>60</code>) use each image's caption title to retrieve its source ID (which favors lexical BM25 fusion), and SBIR queries (<code>20</code>) use OpenCV Canny edge contours extracted from source photos as sketch proxies.
+  (2) <em>Production latency</em> reflects <strong>server-side GPU/BLAS compute</strong> after warmup (excluding ~60&ndash;150 ms Cloudflare Tunnel network RTT and initial cold model load). <sup>*</sup>For Dual-Edge Sketch, <code>92.8 ms</code> total was measured on a cold bicycle doodle and <code>2.3 ms</code> rank was observed on cached sketch hits (encode <code>~90 ms</code> derived as <code>92.8 &minus; 2.3</code>). Adding Hot-Cache cut 25k ranking from <code>696.0 ms</code> down to <strong><code>1.5&ndash;3.5 ms</code></strong>.
 </div>
 
 <h2>5. Setup &amp; Interactive Usage Guide</h2>
