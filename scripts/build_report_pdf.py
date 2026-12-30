@@ -66,8 +66,8 @@ def build_html(img_browse: str, img_sketch: str, img_cir: str) -> str:
     font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, Helvetica, Arial, sans-serif;
     background: #ffffff;
     color: #1e293b;
-    font-size: 9.05pt;
-    line-height: 1.43;
+    font-size: 8.85pt;
+    line-height: 1.4;
     margin: 0;
   }}
 
@@ -172,8 +172,8 @@ def build_html(img_browse: str, img_sketch: str, img_cir: str) -> str:
     border-left: 3.5px solid #2563eb;
     border-radius: 8px;
     background: #fbfdff;
-    padding: 8px 11px;
-    margin-bottom: 7px;
+    padding: 7px 10.5px;
+    margin-bottom: 6px;
     page-break-inside: avoid;
   }}
   .method-card.teal {{
@@ -253,13 +253,13 @@ def build_html(img_browse: str, img_sketch: str, img_cir: str) -> str:
   table {{
     width: 100%;
     border-collapse: collapse;
-    font-size: 8.3pt;
-    margin: 6px 0 9px 0;
+    font-size: 8.15pt;
+    margin: 5px 0 7px 0;
     page-break-inside: avoid;
   }}
   th, td {{
     border: 1px solid #cbd5e1;
-    padding: 5px 7px;
+    padding: 4px 6.5px;
     text-align: left;
     vertical-align: top;
   }}
@@ -732,7 +732,7 @@ def main() -> None:
             path=str(REPORT_PDF),
             format="A4",
             print_background=True,
-            margin={"top": "12mm", "right": "12mm", "bottom": "12mm", "left": "12mm"},
+            margin={"top": "11mm", "right": "12mm", "bottom": "11.5mm", "left": "12mm"},
         )
         browser.close()
 
