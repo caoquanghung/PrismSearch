@@ -125,22 +125,22 @@ def build_html(img_browse: str, img_sketch: str, img_cir: str) -> str:
     font-size: 11.4pt;
     color: #1e3a8a;
     border-bottom: 2px solid #dbeafe;
-    padding-bottom: 2.5px;
-    margin: 11px 0 6px 0;
+    padding-bottom: 2px;
+    margin: 9px 0 5px 0;
     page-break-after: avoid;
     display: flex;
     align-items: center;
     gap: 7px;
   }}
   h3 {{
-    font-size: 9.4pt;
+    font-size: 9.3pt;
     color: #1d4ed8;
-    margin: 8px 0 3px 0;
+    margin: 6px 0 3px 0;
     page-break-after: avoid;
   }}
-  p {{ margin: 0 0 5px 0; }}
-  ul {{ margin: 2px 0 6px 0; padding-left: 17px; }}
-  li {{ margin-bottom: 2.5px; }}
+  p {{ margin: 0 0 4.5px 0; }}
+  ul {{ margin: 2px 0 5px 0; padding-left: 17px; }}
+  li {{ margin-bottom: 2px; }}
 
   /* Layout Grids */
   .grid-2 {{
@@ -287,12 +287,12 @@ def build_html(img_browse: str, img_sketch: str, img_cir: str) -> str:
     color: #1e293b;
     border: 1px solid #cbd5e1;
     border-left: 3.5px solid #2563eb;
-    padding: 8px 11px;
+    padding: 6px 10px;
     border-radius: 8px;
-    font-size: 7.9pt;
-    line-height: 1.42;
+    font-size: 7.8pt;
+    line-height: 1.38;
     overflow-x: auto;
-    margin: 5px 0 8px 0;
+    margin: 4px 0 6px 0;
     page-break-inside: avoid;
   }}
   pre code {{
@@ -318,10 +318,11 @@ def build_html(img_browse: str, img_sketch: str, img_cir: str) -> str:
     border-left: 4px solid #2563eb;
     background: #eff6ff;
     color: #1e293b;
-    padding: 8px 11px;
+    padding: 6px 10px;
     border-radius: 0 8px 8px 0;
-    font-size: 8.8pt;
-    margin: 7px 0;
+    font-size: 8.35pt;
+    line-height: 1.4;
+    margin: 5px 0;
     page-break-inside: avoid;
   }}
   .callout strong {{ color: #1e3a8a; }}
