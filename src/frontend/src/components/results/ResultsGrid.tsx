@@ -113,6 +113,11 @@ export function ResultsGrid({
                       src={hit.image.thumbnail_url || hit.image.image_url}
                       alt={hit.image.title}
                       loading="lazy"
+                      onError={(e) => {
+                        if (e.currentTarget.dataset.fallbackApplied) return;
+                        e.currentTarget.dataset.fallbackApplied = "1";
+                        if (hit.image.image_url) e.currentTarget.src = hit.image.image_url;
+                      }}
                       className="h-full w-full object-cover transition duration-300 group-hover:scale-105"
                     />
                     {diagnostics?.resolved_mode !== "browse" && (

@@ -371,6 +371,11 @@ export function QuerySidebar({
                           src={img.thumbnail_url || img.image_url}
                           alt={img.title}
                           loading="lazy"
+                          onError={(e) => {
+                            if (e.currentTarget.dataset.fallbackApplied) return;
+                            e.currentTarget.dataset.fallbackApplied = "1";
+                            if (img.image_url) e.currentTarget.src = img.image_url;
+                          }}
                           className="h-full w-full object-cover transition group-hover:scale-105"
                         />
                       </button>
