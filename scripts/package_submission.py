@@ -30,11 +30,26 @@ EXCLUDED_FILES = {
     ".env.local",
 }
 
+EXCLUDED_LATEX_EXTS = {
+    ".aux",
+    ".bbl",
+    ".blg",
+    ".fdb_latexmk",
+    ".fls",
+    ".log",
+    ".out",
+    ".synctex.gz",
+}
+
 
 def should_include(rel_path: Path, include_data: bool) -> bool:
     if any(part in EXCLUDED_DIRS for part in rel_path.parts):
         return False
     if rel_path.name in EXCLUDED_FILES or rel_path.suffix == ".zip":
+        return False
+    if rel_path.parts[:2] == ("report", "latex") and (
+        rel_path.suffix in EXCLUDED_LATEX_EXTS or rel_path.name == "main.pdf"
+    ):
         return False
     if not include_data and len(rel_path.parts) >= 2 and rel_path.parts[0] == "data":
         if rel_path.name not in {".gitkeep", "README.md"}:

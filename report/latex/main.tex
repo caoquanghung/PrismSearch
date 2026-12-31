@@ -1,0 +1,291 @@
+\documentclass[runningheads]{llncs}
+
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{microtype}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage[caption=false,font=footnotesize]{subfig}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,fit,backgrounds,calc}
+\usepackage{listings}
+\usepackage{xcolor}
+\usepackage{url}
+\usepackage[hidelinks]{hyperref}
+\renewcommand\UrlFont{\color{blue}\rmfamily}
+
+\definecolor{codebg}{HTML}{F8FAFC}
+\definecolor{codeframe}{HTML}{CBD5E1}
+\definecolor{lncsblue}{HTML}{1E3A8A}
+\definecolor{slate}{HTML}{475569}
+\definecolor{amberfill}{HTML}{FFFBEB}
+\definecolor{bluefill}{HTML}{EFF6FF}
+\definecolor{greenfill}{HTML}{ECFDF5}
+
+\lstset{
+  basicstyle=\ttfamily\footnotesize,
+  backgroundcolor=\color{codebg},
+  frame=single,
+  rulecolor=\color{codeframe},
+  breaklines=true,
+  columns=fullflexible,
+  aboveskip=6pt,
+  belowskip=6pt
+}
+
+\begin{document}
+
+\sloppy
+\title{PrismSearch: An Interactive Multimodal Image Retrieval System with Hybrid Fusion, Dual-Edge Sketch Matching, and Composed Query Composition}
+\titlerunning{PrismSearch: Interactive Multimodal Image Retrieval}
+
+\author{Cao Quang Hung (Student ID: 24125010)}
+\authorrunning{C. Q. Hung (24125010)}
+
+\institute{
+  Faculty of Information Technology, University of Science, VNU-HCM (HCMUS)\\
+  Course: CS419 -- Information Retrieval\\
+  Repository: \url{https://github.com/caoquanghung/PrismSearch}
+}
+
+\maketitle
+
+\begin{abstract}
+We present \textbf{PrismSearch}, an interactive multimodal image retrieval system supporting natural-language text search with inline linguistic negation, freehand sketch-based image retrieval (SBIR), example-based similarity search, and composed image retrieval (CIR) via spherical interpolation and optional vision-language query rewriting. To reconcile offline grading reproducibility on consumer laptops with large-scale interactive demonstration, PrismSearch employs a unified \emph{Dual-Profile} backend (\texttt{local} vs.\ \texttt{kaggle}) built entirely from open-source components with zero container daemons. Shared \textbf{OpenCLIP SigLIP} embeddings are persisted in an \textbf{Embedded Qdrant} multi-vector index (\texttt{photo}, \texttt{edge}, and sparse \texttt{bm25} with IDF weighting) and hydrated at startup into an in-memory FP16 CUDA/BLAS engine, reducing 25,000-image ranking latency from 696.0\,ms to 1.5--3.5\,ms. Across controlled ablations on 100 real Openverse photographs, Distribution-Based Score Fusion (DBSF) increases text R@1 from 0.683 to 0.900 (+21.7\%) over dense-only retrieval, while zero-shot Dual-Edge indexing lifts SBIR mAP@10 from 0.348 to 0.689 without adding extra neural model weights.
+
+\keywords{Multimodal image retrieval \and Hybrid dense--sparse fusion \and Sketch-based retrieval \and Composed image retrieval \and SLERP \and Orthogonal rejection \and Maximal marginal relevance.}
+\end{abstract}
+
+\section{Introduction}
+Interactive visual retrieval systems bridge human intent and large photographic archives, yet conventional keyword search relies strictly on metadata overlap while baseline dense vision--language pipelines (e.g., standard CLIP over approximate nearest-neighbor indices) exhibit five recurring limitations in practice:
+
+\begin{enumerate}
+  \item \textbf{Lexical Blindness:} Contrastive dense encoders model global scene semantics well but frequently dilute exact entity keywords, rare nouns, and catalog tags.
+  \item \textbf{Sketch--Photo Domain Gap:} Freehand user sketches consist of sparse monochromatic strokes on blank canvases, creating severe patch-level mismatch against textured RGB imagery at Vision Transformer resolution.
+  \item \textbf{Negation Collapse (``Bag-of-Concepts'' Bias):} Encoding negative clauses directly (e.g., \emph{``forest without snow''}) amplifies the negated token (\texttt{snow}) and inadvertently elevates undesired imagery.
+  \item \textbf{Hyperspherical Distortion and Complex Edits:} Linear interpolation (LERP) between a reference image and an edit phrase cuts across the interior chord of the unit sphere rather than its geodesic arc, while single-vector arithmetic struggles on relational or non-English (e.g., Vietnamese) edits.
+  \item \textbf{Deployment Friction:} Containerized search engines requiring Docker daemons cannot run inside restricted cloud notebook environments such as Kaggle, whereas unaccelerated Python/SQLite local stores incur $\sim$700\,ms query latency at 25,000-image scale.
+\end{enumerate}
+
+PrismSearch addresses these five failure modes within a decoupled FastAPI and React/TypeScript web application offering interactive facet pre-filtering, diversity control, relevance feedback, and real-time diagnostic transparency.
+
+\section{System Architecture and Dual-Profile Strategy}
+PrismSearch separates its React~19/TypeScript client from a FastAPI \texttt{RetrievalService} behind strict JSON contracts and a configurable runtime API origin (\texttt{localStorage} endpoint switcher). This separation enables a unified \textbf{Dual-Profile Execution Strategy} (\texttt{PRISM\_PROFILE=local | kaggle}) across a single codebase:
+
+\begin{itemize}
+  \item \textbf{Offline Evaluation Profile (\texttt{local}):} Guarantees self-contained grading reproducibility from \texttt{24125010.zip} on standard laptops ($\sim$600\,MB RAM) using \texttt{ViT-B-16-SigLIP} (768-D, 224\,px) with an automatic runtime \texttt{MPS} $\rightarrow$ \texttt{CPU} fallback if host Apple Metal shaders mismatch PyTorch kernels.
+  \item \textbf{GPU Demonstration Profile (\texttt{kaggle}):} Targets large-scale serving on Kaggle Free ($2\times$ NVIDIA T4, 32\,GB VRAM) across \textbf{25,000 Flickr30k images}. Device \texttt{cuda:0} executes \texttt{ViT-SO400M-14-SigLIP-384} (1152-D, FP16) alongside contiguous FP16 ranking tensors, while \texttt{cuda:1} isolates an optional \texttt{Qwen2.5-VL-3B-Instruct} rewriter exposed over a Cloudflare HTTPS Quick Tunnel.
+\end{itemize}
+
+\begin{figure}[t]
+\centering
+\resizebox{\textwidth}{!}{%
+\begin{tikzpicture}[
+  node distance=6mm and 14mm,
+  box/.style={draw=slate!70!black, rounded corners=2pt, fill=white, align=center, font=\scriptsize, inner sep=4pt, minimum height=9mm},
+  tier/.style={draw=lncsblue!80!black, thick, rounded corners=3pt, fill=codebg, inner sep=6pt},
+  arr/.style={-{Stealth[length=2.2mm]}, thick, color=lncsblue}
+]
+  % Client Tier
+  \node[box, minimum width=36mm] (ui1) {Text / Negation / SLERP $\alpha$};
+  \node[box, minimum width=36mm, below=2.5mm of ui1] (ui2) {\texttt{perfect-freehand} Canvas};
+  \node[box, minimum width=36mm, below=2.5mm of ui2] (ui3) {Dataset Picker / Drag-Drop\\MMR $\cdot$ Lightbox $\cdot$ Feedback ($+/-$)};
+  \node[above=1.5mm of ui1, font=\scriptsize\bfseries, color=lncsblue] (t1) {Client Tier (React 19 + TS)};
+  \begin{scope}[on background layer]
+    \node[tier, fit=(t1)(ui1)(ui2)(ui3)] (T1) {};
+  \end{scope}
+
+  % Application & Encoding Tier
+  \node[box, right=18mm of ui1, minimum width=25mm] (app1) {Negation Parser\\+ LRU Caches};
+  \node[box, right=3mm of app1, minimum width=27mm, fill=amberfill] (app2) {\texttt{Qwen2.5-VL-3B}\\Opt-in (\texttt{cuda:1})};
+  \node[box, below=3.5mm of $(app1.south)!0.5!(app2.south)$, minimum width=55mm, fill=bluefill] (app3) {\textbf{OpenCV + OpenCLIP SigLIP}\\Local: 768-D $|$ Kaggle: 1152-D (384\,px)\\SLERP $\cdot$ Gram-Schmidt $\cdot$ Rocchio};
+  \node[above=1.5mm of $(app1.north)!0.5!(app2.north)$, font=\scriptsize\bfseries, color=lncsblue] (t2) {Application \& Encoding Tier (FastAPI)};
+  \begin{scope}[on background layer]
+    \node[tier, fit=(t2)(app1)(app2)(app3)] (T2) {};
+  \end{scope}
+
+  % Storage & Ranking Tier
+  \node[box, right=18mm of app2, minimum width=46mm] (st1) {\textbf{Embedded Qdrant Disk Store}\\ \texttt{photo}, \texttt{edge}, sparse \texttt{bm25} (IDF)\\Payloads: color, aspect, tags};
+  \node[box, below=3.5mm of st1, minimum width=46mm, fill=greenfill] (st2) {\textbf{\texttt{\_HotInMemoryIndex}} ($<4$\,ms)\\FP16 CUDA / NumPy BLAS\\Bitmask Pre-Filter $\cdot$ DBSF $\cdot$ MMR};
+  \node[above=1.5mm of st1, font=\scriptsize\bfseries, color=lncsblue] (t3) {Storage \& Ranking Tier};
+  \begin{scope}[on background layer]
+    \node[tier, fit=(t3)(st1)(st2)] (T3) {};
+  \end{scope}
+
+  \draw[arr] (T1.east) -- node[above=2pt, font=\tiny, fill=white, inner sep=1pt]{HTTPS / JSON} (T2.west);
+  \draw[arr] (T2.east) -- node[above=2pt, font=\tiny, fill=white, inner sep=1pt]{Vectors / Filters} (T3.west);
+\end{tikzpicture}%
+}
+\caption{Three-tier Dual-Profile architecture of PrismSearch. Persistent Embedded Qdrant collections hydrate at startup into FP16 GPU/BLAS matrices and inverted BM25 postings, achieving sub-5\,ms ranking without Docker containers.}
+\label{fig:arch}
+\end{figure}
+
+\section{Retrieval Core Methodology and Design Rationale}
+Every retrieval subsystem was engineered to address a specific weakness of standard multimodal pipelines. Table~\ref{tab:tradeoffs} summarizes our architectural selections alongside rejected alternatives.
+
+\subsection{Shared Multimodal Representation (OpenCLIP SigLIP)}
+All RGB photos, Canny edge maps, sketches, and queries are mapped onto a unified $L_2$-normalized hypersphere $\mathbb{S}^{D-1}$ using Google's \textbf{SigLIP}~\cite{zhai2023siglip} via \texttt{open\_clip\_torch} (\texttt{webli} weights). Unlike standard CLIP~\cite{radford2021clip}, which couples negatives via batch-wide softmax InfoNCE loss, SigLIP optimizes a pairwise sigmoid objective over image--text pairs, sharpening zero-shot calibration for fine-grained modifiers. Moreover, \texttt{ViT-SO400M-14-SigLIP-384} produces \textbf{729 visual patch tokens per image} ($27\times 27$) compared with 49 tokens in \texttt{ViT-B/32}, preserving small foreground objects and thin sketch lines.
+
+\subsection{Multi-Vector Storage and In-Memory Hot-Cache}
+Catalog entries persist inside an \textbf{Embedded Qdrant} database (\texttt{QdrantClient(path="data/qdrant")}) with three named vectors per image: dense \texttt{photo} (Cosine), dense \texttt{edge} (Cosine), and sparse \texttt{bm25} weighted with \texttt{Modifier.IDF} over a deterministic $2^{20}$ BLAKE2b hash space (\texttt{build\_sparse\_bm25\_vector}, weighting title 1.0, category 0.8, and tags 1.2).
+
+\paragraph{Design Rationale.} Containerized engines (Marqo, Weaviate, Vespa) require Docker daemons that cannot execute inside Kaggle notebooks, while raw FAISS lacks native sparse BM25 inverted indexing and unified payload filtering. However, profiling Embedded Qdrant Local Mode on $25{,}000\times 1{,}152$-D items exposed a 696.0\,ms latency bottleneck from per-query Python/SQLite iteration. Because $25{,}000\times 1{,}152$ weights in FP16 occupy only \textbf{57.6\,MB}, PrismSearch retains Qdrant on disk as portable persistence while hydrating \texttt{\_HotInMemoryIndex} into a contiguous FP16 \texttt{cuda:0} matrix (or float32 NumPy BLAS on CPU), inverted BM25 postings, and facet bitmasks at startup---cutting ranking latency to \textbf{1.5--3.5\,ms}.
+
+\subsection{Hybrid Dense--Sparse Fusion (DBSF) and Pre-Filtering}
+For text-bearing queries, dense visual-semantic similarity $s_{\text{dense}}(d)$ and sparse lexical BM25 scores $s_{\text{bm25}}(d)$ are combined via \textbf{Distribution-Based Score Fusion (DBSF)}. Each branch $m$ is $z$-normalized across $[\mu_m - 3\sigma_m,\, \mu_m + 3\sigma_m]$ prior to weighted summation:
+\begin{equation}
+\begin{aligned}
+  \hat{s}_m(d) &= \operatorname{clip}\!\left(\frac{s_m(d) - (\mu_m - 3\sigma_m)}{6\sigma_m},\, 0,\, 1\right), \\
+  S_{\text{DBSF}}(d) &= w_{\text{dense}}\hat{s}_{\text{dense}}(d) + w_{\text{bm25}}\hat{s}_{\text{bm25}}(d).
+\end{aligned}
+\label{eq:dbsf}
+\end{equation}
+Single-hit lexical matches ($\sigma < 10^{-6}$) map to a calibrated 0.75 boost. \emph{Rationale:} Rank-only Reciprocal Rank Fusion (RRF)~\cite{cormack2009rrf} discards score margins; DBSF preserves high-confidence lexical peaks while gracefully defaulting to dense semantics. Metadata filters (dominant color, orientation, category) run via single-stage bitmask pre-filtering before top-$K$ truncation so rare facet combinations still return full pages.
+
+\subsection{Zero-Shot Dual-Edge Sketch Retrieval (SBIR)}
+User doodles captured via \texttt{perfect-freehand} undergo server-side \texttt{opencv-python-headless} preprocessing: tight bounding-box ink cropping, proportional padding, and \textbf{adaptive morphological dilation} so 1-px strokes remain intact after ViT downsampling. Offline during indexing, every photograph passes through median-anchored \textbf{Canny edge extraction} (\texttt{extract\_edge\_contour\_image}, inverted to dark strokes on white) and is encoded into Qdrant's \texttt{edge} vector with the \emph{same} SigLIP encoder. Sketch similarity blends both branches:
+\begin{equation}
+  S_{\text{SBIR}}(q, d) = 0.45\,\cos(q, \mathbf{v}_d^{\text{photo}}) + 0.55\,\cos(q, \mathbf{v}_d^{\text{edge}}).
+  \label{eq:sbir}
+\end{equation}
+\emph{Rationale:} Adding a separate trained SBIR neural network doubles VRAM consumption and sacrifices open-vocabulary generalization. Our Canny \texttt{edge} proxy bridges the texture domain gap with \textbf{0\,MB extra neural parameters}.
+
+\subsection{Two-Tier Composed Retrieval (SLERP and Opt-in VLM)}
+When combining a visual anchor $\mathbf{v}_{\text{vis}}$ with text modification $\mathbf{v}_{\text{txt}}$, Tier~1 performs \textbf{Spherical Linear Interpolation (SLERP)}~\cite{shoemake1985slerp} along $\mathbb{S}^{D-1}$ governed by slider $\alpha \in [0,1]$ and angle $\Omega = \arccos(\mathbf{v}_{\text{vis}}\cdot\mathbf{v}_{\text{txt}})$:
+\begin{equation}
+  \operatorname{SLERP}(\mathbf{v}_{\text{vis}}, \mathbf{v}_{\text{txt}}; \alpha) =
+  \frac{\sin(\alpha\Omega)}{\sin\Omega}\mathbf{v}_{\text{vis}} +
+  \frac{\sin((1-\alpha)\Omega)}{\sin\Omega}\mathbf{v}_{\text{txt}}.
+  \label{eq:slerp}
+\end{equation}
+\emph{Rationale:} Unlike LERP, SLERP maintains unit norm and constant angular speed in $<0.1$\,ms. For multi-clause relational edits or non-English (Vietnamese) prompts, an \textbf{opt-in} Tier~2 rewriter runs \texttt{Qwen/Qwen2.5-VL-3B-Instruct}~\cite{bai2025qwen25vl} on \texttt{cuda:1} (\texttt{max\_new\_tokens=72}) to inspect the anchor image plus edit prompt and emit structured JSON (target caption + negatives) into Tier~1. Making VLM invocation opt-in and LRU-cached protects standard queries from autoregressive stalls.
+
+\subsection{Linguistic Negation via Orthogonal Rejection}
+A regex parser (\texttt{parse\_multimodal\_text\_query}) extracts inline negations (\texttt{without X}, \texttt{no X}, \texttt{excluding X}, \texttt{-token}) and merges explicit exclusions. Each forbidden concept vector $\mathbf{v}_{\text{neg}}$ is projected out via \textbf{Gram--Schmidt orthogonal rejection} with repulsion ($\gamma=1.0, \beta_{\text{rep}}=0.20$):
+\begin{equation}
+  \mathbf{q}_{\perp} = \operatorname{norm}\!\left(\mathbf{q} - \gamma \max(0,\, \mathbf{q}\cdot\mathbf{v}_{\text{neg}})\mathbf{v}_{\text{neg}} - \beta_{\text{rep}}\mathbf{v}_{\text{neg}}\right).
+  \label{eq:neg}
+\end{equation}
+\emph{Rationale:} Zeroing the positive projection enforces $\cos(\mathbf{q}_{\perp}, \mathbf{v}_{\text{neg}})\le 0$, eliminating VLM bag-of-concepts bias while preserving orthogonal positive scene semantics.
+
+\subsection{Diversification (MMR), Rocchio Feedback, and Caching}
+To suppress near-duplicate bursts, PrismSearch over-fetches a $4\times$ candidate set $C$ and runs vectorized \textbf{Greedy Maximal Marginal Relevance (MMR)}~\cite{carbonell1998mmr} with $\lambda = 1 - \delta$ ($\delta \in [0, 0.95]$):
+\begin{equation}
+  d^{*} = \arg\max_{d \in C \setminus S}\left[\lambda\,\widehat{\text{rel}}(d) - (1-\lambda)\max_{j \in S}\cos(\mathbf{v}_d, \mathbf{v}_j)\right].
+  \label{eq:mmr}
+\end{equation}
+Likes and dislikes apply interactive \textbf{Rocchio centroid shifts}~\cite{rocchio1971relevance} ($w_{+}=0.35, w_{-}=0.25$). Dual SHA-256 LRU caches (512 embeddings, 256 VLM rewrites), 120\,ms UI debouncing, and \texttt{Cache-Control: max-age=86400} thumbnails keep slider adjustments at 0\,ms GPU re-encoding.
+
+\begin{table}[t]
+\centering
+\caption{Retrieval Core selections, rejected alternatives, and primary engineering rationale.}
+\label{tab:tradeoffs}
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}p{1.2cm}p{2.7cm}p{2.1cm}p{5.2cm}@{}}
+\toprule
+\textbf{Stage} & \textbf{Selected Technique} & \textbf{Rejected Alternative} & \textbf{Primary Engineering Rationale} \\
+\midrule
+Encoder & SigLIP (\texttt{B-16} / \texttt{SO400M-384}) & OpenAI CLIP \texttt{ViT-B/32} & Pairwise sigmoid loss and 729 patch tokens preserve fine detail and sketch strokes. \\
+Vector Store & Embedded Qdrant + FP16 Hot-Cache & Marqo / Weaviate / FAISS & Zero Docker on Kaggle and laptops; native multi-vector storage; $<4$\,ms ranking. \\
+Hybrid Fusion & DBSF (Dense + Sparse BM25 IDF) & Dense-only / Rank-only RRF & Preserves score margins (+21.7\% R@1 vs.\ dense-only, +6.7\% vs.\ RRF). \\
+Sketch SBIR & Dilation + Dual \texttt{photo}/\texttt{edge} & Raw sketch / Extra SBIR CNN & Bridges texture domain gap with 0\,MB extra neural weights ($\sim 2\times$ mAP@10). \\
+CIR Composition & Geodesic SLERP + Opt-in VLM & LERP / Always-on VLM & Exact hypersphere arc ($<0.1$\,ms) plus multilingual VLM rewriting on demand. \\
+Negation & Regex Parser + Orth.\ Rejection & Raw negative prompt text & Prevents bag-of-concepts bias by enforcing $\mathbf{q}_{\perp}\cdot\mathbf{v}_{\text{neg}}\le 0$. \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Experimental Evaluation}
+
+\subsection{Datasets, Telemetry, and Protocol Scope}
+We evaluated retrieval effectiveness and runtime latency across two complementary setups using strictly observed measurements:
+\begin{enumerate}
+  \item \textbf{Local Ablation Benchmark ($N=100$):} Executed via \texttt{scripts/evaluate\_retrieval.py} on 100 real Creative Commons Openverse images spanning 10 categories indexed with \texttt{ViT-B-16-SigLIP} (CPU execution after \texttt{MPS} fallback; LRU cache cleared before each suite).
+  \item \textbf{Production Serving Benchmark ($N=25{,}000$):} Measured on 25,000 Flickr30k images indexed with \texttt{ViT-SO400M-14-SigLIP-384} on Kaggle $2\times$T4 using in-process \texttt{time.perf\_counter()} telemetry (\texttt{QueryDiagnostics}).
+\end{enumerate}
+
+\paragraph{Protocol Scope and Transparent Limitations.}
+(i) The $N=100$ ablation relies on automated synthetic ground-truth probes rather than human-annotated relevance splits: the 60 text queries use each image's title caption to retrieve its exact source identifier (which inherently benefits lexical BM25 matching), and the 20 SBIR queries use OpenCV Canny edge contours extracted from source images as sketch proxies rather than human drawings.
+(ii) Serving latencies measure \emph{server-side GPU/BLAS compute} after warmup, excluding $\sim$60--150\,ms Cloudflare Tunnel network round-trip latency and cold-start loading. For uncached Dual-Edge Sketch, total query duration (92.8\,ms) and cached rank time (2.3\,ms) were directly observed; encode cost ($\sim$90\,ms*) is inferred by subtraction.
+
+\subsection{Quantitative Results}
+Tables~\ref{tab:ablation} and~\ref{tab:latency} report ablation accuracy and production server-side latencies. Hybrid DBSF raises text R@1 from 0.683 to 0.900 (+21.7\% over dense-only, +6.7\% over RRF), Dual-Edge indexing lifts SBIR mAP@10 from 0.348 to 0.689, and the FP16 Hot-Cache accelerates 25k ranking from 696.0\,ms (unaccelerated SQLite) down to 1.5--3.5\,ms.
+
+\begin{table}[t]
+\centering
+\caption{Ablation retrieval quality on Openverse ($N=100$, \texttt{ViT-B-16-SigLIP}).}
+\label{tab:ablation}
+\footnotesize
+\begin{tabular}{@{}lccc@{}}
+\toprule
+\textbf{Ablation Configuration} & \textbf{R@1} & \textbf{R@5} & \textbf{mAP@10} \\
+\midrule
+Text $\cdot$ Dense-only (60 queries) & 0.683 & 0.900 & 0.779 \\
+Text $\cdot$ Hybrid RRF (60 queries) & 0.833 & 0.983 & 0.903 \\
+\textbf{Text $\cdot$ Hybrid DBSF (60 queries)} & \textbf{0.900} & \textbf{1.000} & \textbf{0.932} \\
+\midrule
+SBIR $\cdot$ Photo-only (20 queries) & 0.200 & 0.550 & 0.348 \\
+\textbf{SBIR $\cdot$ Dual Photo+Edge (20 queries)} & \textbf{0.500} & \textbf{0.900} & \textbf{0.689} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[t]
+\centering
+\caption{Server-side latency on Flickr30k ($N=25{,}000$, Kaggle $2\times$T4).}
+\label{tab:latency}
+\footnotesize
+\setlength{\tabcolsep}{7pt}
+\begin{tabular}{@{}lrrr@{}}
+\toprule
+\textbf{Query Workload} & \textbf{Encode} & \textbf{Rank} & \textbf{Total} \\
+\midrule
+Browse + Facet Pre-Filter & 0.0\,ms & 4.7\,ms & \textbf{4.8\,ms} \\
+New Hybrid Text (DBSF) & 17.2\,ms & 1.6\,ms & \textbf{18.9\,ms} \\
+Cached Text + MMR (0.75) & 0.3\,ms & 3.1\,ms & \textbf{3.5\,ms} \\
+Freehand Sketch (Dual-Edge) & $\sim$90\,ms* & 2.3\,ms & \textbf{92.8\,ms} \\
+Image Similar / Recommend & 0.0\,ms & 1.5\,ms & \textbf{1.5\,ms} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Qualitative Interactive Walkthrough}
+Figure~\ref{fig:demo} illustrates live multimodal queries executed against the 25,000-image Flickr30k index (recorded in \texttt{demo/PrismSearch\_demo.mp4}), demonstrating zero-shot bicycle sketch matching, composed sailboat sketch + text SLERP, and Vietnamese VLM rewriting with orthogonal negation.
+
+\begin{figure}[t]
+\centering
+\subfloat[Dual-Edge SBIR: 5-stroke bicycle sketch retrieves top-6 cycling photos (2.5\,ms cached).]{\includegraphics[width=0.32\textwidth]{figures/fig_bike.jpg}}\hfill
+\subfloat[Sketch+Text CIR: Sailboat sketch + \texttt{"sunset ocean"} ($\alpha=0.55$) yields sunset boats (3.2\,ms).]{\includegraphics[width=0.32\textwidth]{figures/fig_sailboat.jpg}}\hfill
+\subfloat[Vietnamese VLM CIR: Street anchor + edit yields neon night alleys rejecting \texttt{-daytime, -cars}.]{\includegraphics[width=0.32\textwidth]{figures/fig_vlm_cir.jpg}}
+\caption{Live interactive query screenshots against the 25,000-image Flickr30k corpus on Kaggle $2\times$T4.}
+\label{fig:demo}
+\end{figure}
+
+\section{Setup and Reproducibility}
+To reproduce the system offline from \texttt{24125010.zip} using Python~3.12 and Node.js (zero Docker daemons required):
+\begin{lstlisting}[language=bash]
+make setup                          # Python 3.12 + React deps
+make seed && make index-mock        # Option A: 0-MB smoke run
+make setup-ml && make dataset-local # Option B: SigLIP + Openverse
+make index                          # Build multi-vector Qdrant
+make backend                        # Terminal 1: FastAPI (:8000)
+make frontend                       # Terminal 2: React (:5173)
+make test                           # 10/10 pytest + tsc check
+\end{lstlisting}
+For GPU demonstration on Kaggle $2\times$T4, execute \texttt{notebooks/01\_kaggle\_build\_\allowbreak qdrant\_index.ipynb} followed by \texttt{notebooks/02\_kaggle\_prism\_server.ipynb} and paste the resulting Cloudflare Tunnel URL into the UI's \emph{Kaggle Tunnel} dialog.
+
+\section{Explicit Disclosures and Limitations}
+\textbf{Open-Source Retrieval Core:} PrismSearch uses \texttt{open\_clip\_torch} (SigLIP \texttt{ViT-B-16-SigLIP} and \texttt{ViT-SO400M-14-SigLIP-384}), \texttt{qdrant-client} Embedded Local Mode (\texttt{photo}, \texttt{edge}, sparse \texttt{bm25} IDF) accelerated by our FP16 PyTorch/BLAS in-memory hot index, \texttt{opencv-python-headless} + \texttt{perfect-freehand} for sketch dilation and Canny edge extraction, \texttt{transformers} (optional \texttt{Qwen/Qwen2.5-VL-3B-Instruct}), and custom NumPy implementations of Geodesic SLERP, Gram--Schmidt Orthogonal Negation, Vectorized DBSF/RRF, and Greedy MMR.
+
+\paragraph{AI Tools Used in Development.}
+\textbf{Google Antigravity} (AI Coding Assistant) was used to scaffold the FastAPI + React/TypeScript monorepo, generate typed schemas, draft the Qdrant hot-cache wrapper, OpenCV preprocessing helpers, Playwright demo recorder, regression tests (\texttt{10/10} pytest), and LaTeX typesetting scripts. Architecture trade-off decisions (\texttt{docs/DECISION\_LOG.md}), Kaggle $2\times$T4 25k execution, mathematical verification, and empirical auditing were directed and verified by the student author.
+
+\paragraph{Limitations and Future Work.}
+Currently the index stores static frames; video search could be supported by shot-boundary keyframe extraction grouped by video ID. Future evaluations should also benchmark human-drawn sketches (e.g., Sketchy) and human-authored CIR triplets (e.g., CIRCO).
+
+\bibliographystyle{splncs04}
+\bibliography{refs}
+
+\end{document}

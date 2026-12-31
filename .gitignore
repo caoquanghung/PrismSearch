@@ -35,6 +35,17 @@ dist/
 demo/*.mp4
 demo/sample_queries/
 
+# LaTeX build intermediates
+report/latex/*.aux
+report/latex/*.bbl
+report/latex/*.blg
+report/latex/*.fdb_latexmk
+report/latex/*.fls
+report/latex/*.log
+report/latex/*.out
+report/latex/*.synctex.gz
+report/latex/main.pdf
+
 # macOS / Editor
 .DS_Store
 .vscode/
