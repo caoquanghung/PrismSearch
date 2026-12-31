@@ -68,7 +68,13 @@ Interactive visual retrieval systems bridge human intent and large photographic 
   \item \textbf{Deployment Friction:} Containerized search engines requiring Docker daemons cannot run inside restricted cloud notebook environments such as Kaggle, whereas unaccelerated Python/SQLite local stores incur $\sim$700\,ms query latency at 25,000-image scale.
 \end{enumerate}
 
-PrismSearch addresses these five failure modes within a decoupled FastAPI and React/TypeScript web application offering interactive facet pre-filtering, diversity control, relevance feedback, and real-time diagnostic transparency.
+PrismSearch addresses these five failure modes within a decoupled FastAPI and React/TypeScript web application guided by four explicit project objectives:
+\begin{itemize}
+  \item \textbf{O1 (Expressive Multimodal Intent):} Enable users to express visual needs naturally through free-text, linguistic exclusions, freehand sketches, reference images, or composed edits (including Vietnamese prompts) without rigid metadata syntax.
+  \item \textbf{O2 (Interactive Real-Time Fluidity):} Maintain sub-20\,ms server-side retrieval and instantaneous slider/filter re-ranking on 25,000 images so visual exploration remains iterative and responsive.
+  \item \textbf{O3 (Zero-Docker Dual-Profile Portability):} Scale to 25,000 Flickr30k images on free cloud GPUs (Kaggle $2\times$T4) without container daemons while preserving offline, two-command grading reproducibility on consumer laptops ($\sim$600\,MB RAM).
+  \item \textbf{O4 (High Precision with Visual Breadth):} Surface accurate top-$K$ matches without collapsing result grids into near-duplicate photo bursts or truncated empty facet pages.
+\end{itemize}
 
 \section{System Architecture and Dual-Profile Strategy}
 PrismSearch separates its React~19/TypeScript client from a FastAPI \texttt{RetrievalService} behind strict JSON contracts and a configurable runtime API origin (\texttt{localStorage} endpoint switcher). This separation enables a unified \textbf{Dual-Profile Execution Strategy} (\texttt{PRISM\_PROFILE=local | kaggle}) across a single codebase:
@@ -121,16 +127,20 @@ PrismSearch separates its React~19/TypeScript client from a FastAPI \texttt{Retr
 \label{fig:arch}
 \end{figure}
 
-\section{Retrieval Core Methodology and Design Rationale}
-Every retrieval subsystem was engineered to address a specific weakness of standard multimodal pipelines. Table~\ref{tab:tradeoffs} summarizes our architectural selections alongside rejected alternatives.
+\section{Retrieval Core Methodology and Goal-Driven Rationale}
+Every retrieval subsystem was engineered not merely for standalone technical novelty, but to deliver a measurable capability tied directly to our project objectives (\textbf{O1--O4}). Table~\ref{tab:tradeoffs} summarizes how each design selection translates into concrete user and system gains.
 
 \subsection{Shared Multimodal Representation (OpenCLIP SigLIP)}
-All RGB photos, Canny edge maps, sketches, and queries are mapped onto a unified $L_2$-normalized hypersphere $\mathbb{S}^{D-1}$ using Google's \textbf{SigLIP}~\cite{zhai2023siglip} via \texttt{open\_clip\_torch} (\texttt{webli} weights). Unlike standard CLIP~\cite{radford2021clip}, which couples negatives via batch-wide softmax InfoNCE loss, SigLIP optimizes a pairwise sigmoid objective over image--text pairs, sharpening zero-shot calibration for fine-grained modifiers. Moreover, \texttt{ViT-SO400M-14-SigLIP-384} produces \textbf{729 visual patch tokens per image} ($27\times 27$) compared with 49 tokens in \texttt{ViT-B/32}, preserving small foreground objects and thin sketch lines.
+All RGB photos, Canny edge maps, sketches, and queries are mapped onto a unified $L_2$-normalized hypersphere $\mathbb{S}^{D-1}$ using Google's \textbf{SigLIP}~\cite{zhai2023siglip} via \texttt{open\_clip\_torch} (\texttt{webli} weights). Unlike standard CLIP~\cite{radford2021clip}, which couples negatives via batch-wide softmax InfoNCE loss, SigLIP optimizes a pairwise sigmoid objective over image--text pairs, while \texttt{ViT-SO400M-14-SigLIP-384} produces \textbf{729 visual patch tokens per image} ($27\times 27$) compared with 49 tokens in \texttt{ViT-B/32}.
+
+\paragraph{Goal-Driven Rationale (\textbf{O1}, \textbf{O3}, \textbf{O4}).}
+Pairwise sigmoid calibration delivers sharper zero-shot alignment out of the box, which directly gives users accurate ranking on nuanced, unconstrained text queries (e.g., \emph{``golden sunset mountain lake''}) without costly dataset-specific fine-tuning (\textbf{O4}). Retaining 729 fine-grained patches allows a \emph{single} encoder to recognize small foreground objects and thin freehand strokes accurately, avoiding extra object-detection or sketch-only backbones (\textbf{O1}, \textbf{O3}). Finally, selecting a unified model family with both a compact 768-D checkpoint (\texttt{ViT-B-16}) and a 1152-D checkpoint (\texttt{SO400M-384}) ensures identical retrieval semantics across both offline grading laptops and Kaggle GPUs (\textbf{O3}).
 
 \subsection{Multi-Vector Storage and In-Memory Hot-Cache}
-Catalog entries persist inside an \textbf{Embedded Qdrant} database (\texttt{QdrantClient(path="data/qdrant")}) with three named vectors per image: dense \texttt{photo} (Cosine), dense \texttt{edge} (Cosine), and sparse \texttt{bm25} weighted with \texttt{Modifier.IDF} over a deterministic $2^{20}$ BLAKE2b hash space (\texttt{build\_sparse\_bm25\_vector}, weighting title 1.0, category 0.8, and tags 1.2).
+Catalog entries persist inside an \textbf{Embedded Qdrant} database (\texttt{QdrantClient(path="data/qdrant")}) with three named vectors per image: dense \texttt{photo} (Cosine), dense \texttt{edge} (Cosine), and sparse \texttt{bm25} weighted with \texttt{Modifier.IDF} over a deterministic $2^{20}$ BLAKE2b hash space (\texttt{build\_sparse\_bm25\_vector}, weighting title 1.0, category 0.8, and tags 1.2). At startup, \texttt{\_HotInMemoryIndex} hydrates these exact vectors into a contiguous FP16 \texttt{cuda:0} matrix (57.6\,MB for 25k items, or float32 NumPy BLAS on CPU), inverted BM25 postings, and facet bitmasks.
 
-\paragraph{Design Rationale.} Containerized engines (Marqo, Weaviate, Vespa) require Docker daemons that cannot execute inside Kaggle notebooks, while raw FAISS lacks native sparse BM25 inverted indexing and unified payload filtering. However, profiling Embedded Qdrant Local Mode on $25{,}000\times 1{,}152$-D items exposed a 696.0\,ms latency bottleneck from per-query Python/SQLite iteration. Because $25{,}000\times 1{,}152$ weights in FP16 occupy only \textbf{57.6\,MB}, PrismSearch retains Qdrant on disk as portable persistence while hydrating \texttt{\_HotInMemoryIndex} into a contiguous FP16 \texttt{cuda:0} matrix (or float32 NumPy BLAS on CPU), inverted BM25 postings, and facet bitmasks at startup---cutting ranking latency to \textbf{1.5--3.5\,ms}.
+\paragraph{Goal-Driven Rationale (\textbf{O2}, \textbf{O3}).}
+Rejecting Docker-dependent engines (Marqo, Weaviate, Vespa) in favor of Embedded Qdrant directly unlocks \textbf{O3}: the entire indexed database becomes a portable folder that mounts onto Kaggle Free notebooks for 3-second cold boots and runs offline on any laptop with zero infrastructure setup, whereas raw FAISS would require custom persistence and separate lexical/filter engines. Pairing disk persistence with \texttt{\_HotInMemoryIndex} directly achieves \textbf{O2}: eliminating Qdrant Local Mode's 696.0\,ms Python/SQLite scan drops 25k ranking to \textbf{1.5--3.5\,ms}, turning interactive facet filtering, diversity dragging, and ``Similar'' browsing into instantaneous feedback loops.
 
 \subsection{Hybrid Dense--Sparse Fusion (DBSF) and Pre-Filtering}
 For text-bearing queries, dense visual-semantic similarity $s_{\text{dense}}(d)$ and sparse lexical BM25 scores $s_{\text{bm25}}(d)$ are combined via \textbf{Distribution-Based Score Fusion (DBSF)}. Each branch $m$ is $z$-normalized across $[\mu_m - 3\sigma_m,\, \mu_m + 3\sigma_m]$ prior to weighted summation:
@@ -141,7 +151,10 @@ For text-bearing queries, dense visual-semantic similarity $s_{\text{dense}}(d)$
 \end{aligned}
 \label{eq:dbsf}
 \end{equation}
-Single-hit lexical matches ($\sigma < 10^{-6}$) map to a calibrated 0.75 boost. \emph{Rationale:} Rank-only Reciprocal Rank Fusion (RRF)~\cite{cormack2009rrf} discards score margins; DBSF preserves high-confidence lexical peaks while gracefully defaulting to dense semantics. Metadata filters (dominant color, orientation, category) run via single-stage bitmask pre-filtering before top-$K$ truncation so rare facet combinations still return full pages.
+Single-hit lexical matches ($\sigma < 10^{-6}$) map to a calibrated 0.75 boost. Metadata filters (dominant color, orientation, category) execute via single-stage bitmask pre-filtering before top-$K$ truncation.
+
+\paragraph{Goal-Driven Rationale (\textbf{O1}, \textbf{O4}).}
+Users should not have to decide between ``keyword search'' and ``semantic search'' (\textbf{O1}). Combining dense semantics with sparse BM25 via DBSF lets descriptive phrases retrieve visually matching scenes while ensuring exact entities or rare tags jump reliably to rank \#1---raising text R@1 by \textbf{+21.7\%} over dense-only search (\textbf{O4}). Unlike rank-only RRF~\cite{cormack2009rrf}, preserving score margins prevents weak dense ties from burying decisive lexical hits (+6.7\% R@1 over RRF). Meanwhile, single-stage bitmask pre-filtering ensures that combining strict visual facets (e.g., \texttt{blue + landscape}) always delivers a full, non-truncated gallery page rather than sparse post-filtered leftovers (\textbf{O4}).
 
 \subsection{Zero-Shot Dual-Edge Sketch Retrieval (SBIR)}
 User doodles captured via \texttt{perfect-freehand} undergo server-side \texttt{opencv-python-headless} preprocessing: tight bounding-box ink cropping, proportional padding, and \textbf{adaptive morphological dilation} so 1-px strokes remain intact after ViT downsampling. Offline during indexing, every photograph passes through median-anchored \textbf{Canny edge extraction} (\texttt{extract\_edge\_contour\_image}, inverted to dark strokes on white) and is encoded into Qdrant's \texttt{edge} vector with the \emph{same} SigLIP encoder. Sketch similarity blends both branches:
@@ -149,7 +162,9 @@ User doodles captured via \texttt{perfect-freehand} undergo server-side \texttt{
   S_{\text{SBIR}}(q, d) = 0.45\,\cos(q, \mathbf{v}_d^{\text{photo}}) + 0.55\,\cos(q, \mathbf{v}_d^{\text{edge}}).
   \label{eq:sbir}
 \end{equation}
-\emph{Rationale:} Adding a separate trained SBIR neural network doubles VRAM consumption and sacrifices open-vocabulary generalization. Our Canny \texttt{edge} proxy bridges the texture domain gap with \textbf{0\,MB extra neural parameters}.
+
+\paragraph{Goal-Driven Rationale (\textbf{O1}, \textbf{O3}, \textbf{O4}).}
+To make sketch search practical for non-artist users (\textbf{O1}), a quick 5-stroke doodle drawn anywhere on the canvas must still match real photographs reliably; auto-cropping plus adaptive dilation prevents thin strokes from vanishing, and matching against Canny contour proxies nearly doubles SBIR mAP@10 from 0.348 to \textbf{0.689} (\textbf{O4}). Crucially, reusing the active SigLIP encoder instead of adding a dedicated SBIR CNN achieves this accuracy gain with \textbf{0\,MB extra neural model memory}---keeping the offline laptop profile under 650\,MB RAM and preserving Kaggle \texttt{cuda:1} exclusively for the VLM (\textbf{O3}).
 
 \subsection{Two-Tier Composed Retrieval (SLERP and Opt-in VLM)}
 When combining a visual anchor $\mathbf{v}_{\text{vis}}$ with text modification $\mathbf{v}_{\text{txt}}$, Tier~1 performs \textbf{Spherical Linear Interpolation (SLERP)}~\cite{shoemake1985slerp} along $\mathbb{S}^{D-1}$ governed by slider $\alpha \in [0,1]$ and angle $\Omega = \arccos(\mathbf{v}_{\text{vis}}\cdot\mathbf{v}_{\text{txt}})$:
@@ -159,7 +174,10 @@ When combining a visual anchor $\mathbf{v}_{\text{vis}}$ with text modification 
   \frac{\sin((1-\alpha)\Omega)}{\sin\Omega}\mathbf{v}_{\text{txt}}.
   \label{eq:slerp}
 \end{equation}
-\emph{Rationale:} Unlike LERP, SLERP maintains unit norm and constant angular speed in $<0.1$\,ms. For multi-clause relational edits or non-English (Vietnamese) prompts, an \textbf{opt-in} Tier~2 rewriter runs \texttt{Qwen/Qwen2.5-VL-3B-Instruct}~\cite{bai2025qwen25vl} on \texttt{cuda:1} (\texttt{max\_new\_tokens=72}) to inspect the anchor image plus edit prompt and emit structured JSON (target caption + negatives) into Tier~1. Making VLM invocation opt-in and LRU-cached protects standard queries from autoregressive stalls.
+For complex spatial edits or non-English (Vietnamese) prompts, an \textbf{opt-in} Tier~2 rewriter runs \texttt{Qwen/Qwen2.5-VL-3B-Instruct}~\cite{bai2025qwen25vl} on \texttt{cuda:1} (\texttt{max\_new\_tokens=72}) to inspect the anchor image plus edit instruction and emit structured JSON (English visual target + extracted negatives) into Tier~1.
+
+\paragraph{Goal-Driven Rationale (\textbf{O1}, \textbf{O2}, \textbf{O3}).}
+Because SLERP traverses $\mathbb{S}^{D-1}$ at constant angular velocity in $<0.1$\,ms, dragging the UI's $\alpha$-slider yields \emph{smooth, predictable} visual-to-text transitions (e.g., gradually shifting a beach dog into winter snow instead of snapping abruptly near $\alpha \in \{0,1\}$ as occurs with LERP) while preserving instant responsiveness (\textbf{O1}, \textbf{O2}). Layering \texttt{Qwen2.5-VL-3B} as an \emph{opt-in, cached} Tier~2 gives users rich multimodal reasoning and native Vietnamese edit support when needed (\textbf{O1}), without saddling everyday searches with multi-second LLM latency (\textbf{O2}) or breaking offline \texttt{local} laptops where Tier~2 gracefully stays disabled (\textbf{O3}).
 
 \subsection{Linguistic Negation via Orthogonal Rejection}
 A regex parser (\texttt{parse\_multimodal\_text\_query}) extracts inline negations (\texttt{without X}, \texttt{no X}, \texttt{excluding X}, \texttt{-token}) and merges explicit exclusions. Each forbidden concept vector $\mathbf{v}_{\text{neg}}$ is projected out via \textbf{Gram--Schmidt orthogonal rejection} with repulsion ($\gamma=1.0, \beta_{\text{rep}}=0.20$):
@@ -167,7 +185,9 @@ A regex parser (\texttt{parse\_multimodal\_text\_query}) extracts inline negatio
   \mathbf{q}_{\perp} = \operatorname{norm}\!\left(\mathbf{q} - \gamma \max(0,\, \mathbf{q}\cdot\mathbf{v}_{\text{neg}})\mathbf{v}_{\text{neg}} - \beta_{\text{rep}}\mathbf{v}_{\text{neg}}\right).
   \label{eq:neg}
 \end{equation}
-\emph{Rationale:} Zeroing the positive projection enforces $\cos(\mathbf{q}_{\perp}, \mathbf{v}_{\text{neg}})\le 0$, eliminating VLM bag-of-concepts bias while preserving orthogonal positive scene semantics.
+
+\paragraph{Goal-Driven Rationale (\textbf{O1}, \textbf{O4}).}
+Natural visual search routinely involves saying what \emph{not} to show (e.g., \emph{``sunny ocean beach without people -crowd''}). Enforcing $\cos(\mathbf{q}_{\perp}, \mathbf{v}_{\text{neg}})\le 0$ turns a notorious contrastive-encoder failure mode (promoting the negated noun) into dependable precision filtering, letting users prune unwanted clutter directly in natural language while keeping the target scene intact (\textbf{O1}, \textbf{O4}).
 
 \subsection{Diversification (MMR), Rocchio Feedback, and Caching}
 To suppress near-duplicate bursts, PrismSearch over-fetches a $4\times$ candidate set $C$ and runs vectorized \textbf{Greedy Maximal Marginal Relevance (MMR)}~\cite{carbonell1998mmr} with $\lambda = 1 - \delta$ ($\delta \in [0, 0.95]$):
@@ -175,24 +195,28 @@ To suppress near-duplicate bursts, PrismSearch over-fetches a $4\times$ candidat
   d^{*} = \arg\max_{d \in C \setminus S}\left[\lambda\,\widehat{\text{rel}}(d) - (1-\lambda)\max_{j \in S}\cos(\mathbf{v}_d, \mathbf{v}_j)\right].
   \label{eq:mmr}
 \end{equation}
-Likes and dislikes apply interactive \textbf{Rocchio centroid shifts}~\cite{rocchio1971relevance} ($w_{+}=0.35, w_{-}=0.25$). Dual SHA-256 LRU caches (512 embeddings, 256 VLM rewrites), 120\,ms UI debouncing, and \texttt{Cache-Control: max-age=86400} thumbnails keep slider adjustments at 0\,ms GPU re-encoding.
+Likes and dislikes apply interactive \textbf{Rocchio centroid shifts}~\cite{rocchio1971relevance} ($w_{+}=0.35, w_{-}=0.25$). Dual SHA-256 LRU caches (512 embeddings, 256 VLM rewrites), 120\,ms UI debouncing, and \texttt{Cache-Control: max-age=86400} thumbnails eliminate redundant computation.
+
+\paragraph{Goal-Driven Rationale (\textbf{O1}, \textbf{O2}, \textbf{O4}).}
+Real-world photo archives like Flickr30k contain dense event bursts; Greedy MMR lets users trade narrow similarity for broader visual variety on demand so the first screen exposes genuinely distinct candidate scenes (\textbf{O4}). Interactive Rocchio feedback lets users steer rankings with one-click likes/dislikes whenever visual preferences are hard to verbalize (\textbf{O1}, \textbf{O4}). Finally, multi-layer LRU caching and debouncing guarantee that dragging $\alpha$/MMR sliders or toggling facets incurs \textbf{0\,ms GPU re-encoding} (3.5\,ms server total), delivering desktop-class interactive speed even over a remote Cloudflare tunnel (\textbf{O2}).
 
 \begin{table}[t]
 \centering
-\caption{Retrieval Core selections, rejected alternatives, and primary engineering rationale.}
+\caption{Retrieval Core selections mapped to rejected alternatives and concrete gains toward project objectives (\textbf{O1--O4}).}
 \label{tab:tradeoffs}
 \footnotesize
 \setlength{\tabcolsep}{4pt}
-\begin{tabular}{@{}p{1.2cm}p{2.7cm}p{2.1cm}p{5.2cm}@{}}
+\begin{tabular}{@{}p{1.5cm}p{2.6cm}p{2.0cm}p{5.1cm}@{}}
 \toprule
-\textbf{Stage} & \textbf{Selected Technique} & \textbf{Rejected Alternative} & \textbf{Primary Engineering Rationale} \\
+\textbf{Stage} & \textbf{Selected Technique} & \textbf{Rejected Alternative} & \textbf{Concrete Gain Toward Project Goals (O1--O4)} \\
 \midrule
-Encoder & SigLIP (\texttt{B-16} / \texttt{SO400M-384}) & OpenAI CLIP \texttt{ViT-B/32} & Pairwise sigmoid loss and 729 patch tokens preserve fine detail and sketch strokes. \\
-Vector Store & Embedded Qdrant + FP16 Hot-Cache & Marqo / Weaviate / FAISS & Zero Docker on Kaggle and laptops; native multi-vector storage; $<4$\,ms ranking. \\
-Hybrid Fusion & DBSF (Dense + Sparse BM25 IDF) & Dense-only / Rank-only RRF & Preserves score margins (+21.7\% R@1 vs.\ dense-only, +6.7\% vs.\ RRF). \\
-Sketch SBIR & Dilation + Dual \texttt{photo}/\texttt{edge} & Raw sketch / Extra SBIR CNN & Bridges texture domain gap with 0\,MB extra neural weights ($\sim 2\times$ mAP@10). \\
-CIR Composition & Geodesic SLERP + Opt-in VLM & LERP / Always-on VLM & Exact hypersphere arc ($<0.1$\,ms) plus multilingual VLM rewriting on demand. \\
-Negation & Regex Parser + Orth.\ Rejection & Raw negative prompt text & Prevents bag-of-concepts bias by enforcing $\mathbf{q}_{\perp}\cdot\mathbf{v}_{\text{neg}}\le 0$. \\
+Encoder & SigLIP (\texttt{B-16} / \texttt{SO400M-384}) & OpenAI CLIP \texttt{ViT-B/32} & High zero-shot accuracy on nuanced prompts and thin doodles via one shared encoder across laptop \& GPU (\textbf{O1, O3, O4}). \\
+Vector Store & Embedded Qdrant + FP16 Hot-Cache & Marqo / Weaviate / FAISS & Zero-Docker portability on Kaggle \& laptops (\textbf{O3}) plus 696\,ms $\rightarrow$ $<4$\,ms ranking for fluid exploration (\textbf{O2}). \\
+Hybrid Fusion & DBSF + Bitmask Pre-Filtering & Dense-only / Rank RRF & Unified semantic+exact search (+21.7\% R@1) with non-truncated facet galleries (\textbf{O1, O4}). \\
+Sketch SBIR & Dilation + Dual \texttt{photo}/\texttt{edge} & Raw sketch / Extra SBIR CNN & Rough 5-stroke doodles reliably retrieve photos ($\sim 2\times$ mAP) at 0\,MB extra neural RAM (\textbf{O1, O3, O4}). \\
+CIR & Geodesic SLERP + Opt-in VLM & LERP / Always-on VLM & Smooth, instant $\alpha$-slider control (\textbf{O2}) plus on-demand Vietnamese/complex edits without slowing base queries (\textbf{O1, O3}). \\
+Negation & Parser + Orth.\ Rejection & Raw negative prompt text & Reliable natural-language exclusion (\texttt{without X}) that suppresses unwanted clutter instead of boosting it (\textbf{O1, O4}). \\
+Refinement & Greedy MMR + Rocchio + LRU & Pure top-$K$ / Uncached & Diverse non-redundant grids (\textbf{O4}), 1-click preference steering (\textbf{O1}), and 0\,ms re-encode on slider drags (\textbf{O2}). \\
 \bottomrule
 \end{tabular}
 \end{table}
@@ -265,6 +289,7 @@ Figure~\ref{fig:demo} illustrates live multimodal queries executed against the 2
 
 \section{Setup and Reproducibility}
 To reproduce the system offline from \texttt{24125010.zip} using Python~3.12 and Node.js (zero Docker daemons required):
+\noindent\begin{minipage}{\linewidth}
 \begin{lstlisting}[language=bash]
 make setup                          # Python 3.12 + React deps
 make seed && make index-mock        # Option A: 0-MB smoke run
@@ -274,6 +299,7 @@ make backend                        # Terminal 1: FastAPI (:8000)
 make frontend                       # Terminal 2: React (:5173)
 make test                           # 10/10 pytest + tsc check
 \end{lstlisting}
+\end{minipage}
 For GPU demonstration on Kaggle $2\times$T4, execute \texttt{notebooks/01\_kaggle\_build\_\allowbreak qdrant\_index.ipynb} followed by \texttt{notebooks/02\_kaggle\_prism\_server.ipynb} and paste the resulting Cloudflare Tunnel URL into the UI's \emph{Kaggle Tunnel} dialog.
 
 \section{Explicit Disclosures and Limitations}
