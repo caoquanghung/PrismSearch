@@ -10,11 +10,11 @@ from pathlib import Path
 
 import imageio_ffmpeg
 
-PROJECT_ROOT = Path(__file__).resolve().parents[1]
-DEMO_MP4 = PROJECT_ROOT / "demo" / "PrismSearch_demo.mp4"
-LATEX_DIR = PROJECT_ROOT / "report" / "latex"
+REPO_ROOT = Path(__file__).resolve().parents[2]
+DEMO_MP4 = REPO_ROOT / "demo" / "PrismSearch_demo.mp4"
+LATEX_DIR = REPO_ROOT / "report" / "latex"
 FIGURES_DIR = LATEX_DIR / "figures"
-REPORT_PDF = PROJECT_ROOT / "report" / "PrismSearch_Report_24125010.pdf"
+REPORT_PDF = REPO_ROOT / "report" / "PrismSearch_Report_24125010.pdf"
 
 
 def ensure_figures() -> None:

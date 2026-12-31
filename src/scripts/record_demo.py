@@ -18,11 +18,11 @@ import httpx
 import imageio_ffmpeg
 from playwright.sync_api import Page, sync_playwright
 
-PROJECT_ROOT = Path(__file__).resolve().parents[1]
+REPO_ROOT = Path(__file__).resolve().parents[2]
 FRONTEND_URL = "http://127.0.0.1:5173"
 TUNNEL_URL = "https://manitoba-logging-pools-harold.trycloudflare.com"
-SAMPLE_DIR = PROJECT_ROOT / "demo" / "sample_queries"
-OUTPUT_MP4 = PROJECT_ROOT / "demo" / "PrismSearch_demo.mp4"
+SAMPLE_DIR = REPO_ROOT / "demo" / "sample_queries"
+OUTPUT_MP4 = REPO_ROOT / "demo" / "PrismSearch_demo.mp4"
 
 VIEWPORT = {"width": 1440, "height": 900}
 

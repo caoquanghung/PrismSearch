@@ -226,7 +226,7 @@ Refinement & Greedy MMR + Rocchio + LRU & Pure top-$K$ / Uncached & Diverse non-
 \subsection{Datasets, Telemetry, and Protocol Scope}
 We evaluated retrieval effectiveness and runtime latency across two complementary setups using strictly observed measurements:
 \begin{enumerate}
-  \item \textbf{Local Ablation Benchmark ($N=100$):} Executed via \texttt{scripts/evaluate\_retrieval.py} on 100 real Creative Commons Openverse images spanning 10 categories indexed with \texttt{ViT-B-16-SigLIP} (CPU execution after \texttt{MPS} fallback; LRU cache cleared before each suite).
+  \item \textbf{Local Ablation Benchmark ($N=100$):} Executed via \texttt{src/scripts/evaluate\_retrieval.py} on 100 real Creative Commons Openverse images spanning 10 categories indexed with \texttt{ViT-B-16-SigLIP} (CPU execution after \texttt{MPS} fallback; LRU cache cleared before each suite).
   \item \textbf{Production Serving Benchmark ($N=25{,}000$):} Measured on 25,000 Flickr30k images indexed with \texttt{ViT-SO400M-14-SigLIP-384} on Kaggle $2\times$T4 using in-process \texttt{time.perf\_counter()} telemetry (\texttt{QueryDiagnostics}).
 \end{enumerate}
 
@@ -288,10 +288,10 @@ Figure~\ref{fig:demo} illustrates live multimodal queries executed against the 2
 \end{figure}
 
 \section{Setup and Reproducibility}
-To reproduce the system offline from \texttt{24125010.zip} using Python~3.12 and Node.js (zero Docker daemons required):
+To reproduce the system offline from \texttt{24125010.zip} (organized into \texttt{src/}, \texttt{demo/}, and \texttt{report/}) using Python~3.12 and Node.js with zero Docker daemons:
 \noindent\begin{minipage}{\linewidth}
 \begin{lstlisting}[language=bash]
-make setup                          # Python 3.12 + React deps
+cd src && make setup                # Python 3.12 + React deps
 make seed && make index-mock        # Option A: 0-MB smoke run
 make setup-ml && make dataset-local # Option B: SigLIP + Openverse
 make index                          # Build multi-vector Qdrant
@@ -300,13 +300,13 @@ make frontend                       # Terminal 2: React (:5173)
 make test                           # 10/10 pytest + tsc check
 \end{lstlisting}
 \end{minipage}
-For GPU demonstration on Kaggle $2\times$T4, execute \texttt{notebooks/01\_kaggle\_build\_\allowbreak qdrant\_index.ipynb} followed by \texttt{notebooks/02\_kaggle\_prism\_server.ipynb} and paste the resulting Cloudflare Tunnel URL into the UI's \emph{Kaggle Tunnel} dialog.
+For GPU demonstration on Kaggle $2\times$T4, execute \texttt{src/notebooks/01\_kaggle\_build\_\allowbreak qdrant\_index.ipynb} followed by \texttt{src/notebooks/02\_kaggle\_prism\_server.ipynb} and paste the resulting Cloudflare Tunnel URL into the UI's \emph{Kaggle Tunnel} dialog.
 
 \section{Explicit Disclosures and Limitations}
 \textbf{Open-Source Retrieval Core:} PrismSearch uses \texttt{open\_clip\_torch} (SigLIP \texttt{ViT-B-16-SigLIP} and \texttt{ViT-SO400M-14-SigLIP-384}), \texttt{qdrant-client} Embedded Local Mode (\texttt{photo}, \texttt{edge}, sparse \texttt{bm25} IDF) accelerated by our FP16 PyTorch/BLAS in-memory hot index, \texttt{opencv-python-headless} + \texttt{perfect-freehand} for sketch dilation and Canny edge extraction, \texttt{transformers} (optional \texttt{Qwen/Qwen2.5-VL-3B-Instruct}), and custom NumPy implementations of Geodesic SLERP, Gram--Schmidt Orthogonal Negation, Vectorized DBSF/RRF, and Greedy MMR.
 
 \paragraph{AI Tools Used in Development.}
-\textbf{Google Antigravity} (AI Coding Assistant) was used to scaffold the FastAPI + React/TypeScript monorepo, generate typed schemas, draft the Qdrant hot-cache wrapper, OpenCV preprocessing helpers, Playwright demo recorder, regression tests (\texttt{10/10} pytest), and LaTeX typesetting scripts. Architecture trade-off decisions (\texttt{docs/DECISION\_LOG.md}), Kaggle $2\times$T4 25k execution, mathematical verification, and empirical auditing were directed and verified by the student author.
+\textbf{Google Antigravity} (AI Coding Assistant) was used to scaffold the FastAPI + React/TypeScript monorepo, generate typed schemas, draft the Qdrant hot-cache wrapper, OpenCV preprocessing helpers, Playwright demo recorder, regression tests (\texttt{10/10} pytest), and LaTeX typesetting scripts. Architecture trade-off decisions (\texttt{src/docs/DECISION\_LOG.md}), Kaggle $2\times$T4 25k execution, mathematical verification, and empirical auditing were directed and verified by the student author.
 
 \paragraph{Limitations and Future Work.}
 Currently the index stores static frames; video search could be supported by shot-boundary keyframe extraction grouped by video ID. Future evaluations should also benchmark human-drawn sketches (e.g., Sketchy) and human-authored CIR triplets (e.g., CIRCO).

@@ -16,7 +16,7 @@ help:
 	@echo "  make backend       Run FastAPI server on http://127.0.0.1:8000"
 	@echo "  make frontend      Run Vite React UI on http://127.0.0.1:5173"
 	@echo "  make test          Run backend pytest suite + frontend TypeScript typecheck"
-	@echo "  make package       Create clean submission archive dist/$(STUDENT_ID).zip"
+	@echo "  make package       Create clean submission archive ../dist/$(STUDENT_ID).zip"
 
 setup:
 	$(UV) venv --python 3.12 .venv
@@ -55,4 +55,4 @@ package:
 	$(PYTHON) scripts/package_submission.py --student-id $(STUDENT_ID)
 
 clean:
-	rm -rf dist/ frontend/dist/ backend/.pytest_cache/
+	rm -rf ../dist/ frontend/dist/ backend/.pytest_cache/

@@ -10,9 +10,9 @@ from pathlib import Path
 import imageio_ffmpeg
 from playwright.sync_api import sync_playwright
 
-PROJECT_ROOT = Path(__file__).resolve().parents[1]
-DEMO_MP4 = PROJECT_ROOT / "demo" / "PrismSearch_demo.mp4"
-SLIDES_PDF = PROJECT_ROOT / "report" / "PrismSearch_Slides_24125010.pdf"
+REPO_ROOT = Path(__file__).resolve().parents[2]
+DEMO_MP4 = REPO_ROOT / "demo" / "PrismSearch_demo.mp4"
+SLIDES_PDF = REPO_ROOT / "report" / "PrismSearch_Slides_24125010.pdf"
 
 
 def extract_frame_data_url(ts: str) -> str:
@@ -786,7 +786,7 @@ def build_slides_html(img_browse: str, img_bike: str, img_sail: str, img_cir: st
     <span class="s-tag">CS419 Rubric Checklist [x]</span>
   </div>
   <div class="s-body">
-    <pre>make setup                                         # Install Python 3.12 env + React deps (zero Docker)
+    <pre>cd src &amp;&amp; make setup                                # Install Python 3.12 env + React deps (zero Docker)
 make seed &amp;&amp; make index-mock                       # Option A: Instant 0-MB smoke test
 make setup-ml &amp;&amp; make dataset-local &amp;&amp; make index  # Option B: Full ViT-B-16-SigLIP + 160 Openverse photos
 make backend  &amp;  make frontend                     # Run FastAPI (:8000) + React (:5173) | make test -> 10/10 pass</pre>
@@ -806,7 +806,7 @@ make backend  &amp;  make frontend                     # Run FastAPI (:8000) + R
         <ul>
           <li><strong>Tool:</strong> <strong>Google Antigravity</strong> (AI Coding Assistant).</li>
           <li><strong>Purpose:</strong> Monorepo scaffolding (FastAPI + React/TS), typed contracts, Qdrant Hot-Cache &amp; OpenCV helpers, Playwright demo video recorder, <code>10/10</code> pytest suite, and report/slide formatting.</li>
-          <li><strong>Human Ownership:</strong> Architecture &amp; SOTA design choices (<code>docs/DECISION_LOG.md</code>), Kaggle <code>2&times;T4</code> 25k indexing &amp; live evaluation, mathematical auditing, and final deliverables in <code>24125010.zip</code>.</li>
+          <li><strong>Human Ownership:</strong> Architecture &amp; SOTA design choices (<code>src/docs/DECISION_LOG.md</code>), Kaggle <code>2&times;T4</code> 25k indexing &amp; live evaluation, mathematical auditing, and final deliverables in <code>24125010.zip</code>.</li>
         </ul>
       </div>
     </div>
